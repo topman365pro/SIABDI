@@ -1,0 +1,127 @@
+import { and, desc, eq, gte, lte } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
+import { db } from '@/db';
+import { attendanceRecords, faceProfiles } from '@/db/schema';
+import {
+  enumerateActiveSchoolDates,
+  getSchoolDateTime,
+  parseActiveDays,
+} from '@/lib/attendance-rules';
+import { getOrCreateSchoolSettings } from '@/lib/attendance-service';
+import { requireAuth } from '@/lib/auth';
+
+export async function GET(request: Request) {
+  const auth = await requireAuth(['SISWA']);
+  if (auth.errorResponse) return auth.errorResponse;
+
+  const { searchParams } = new URL(request.url);
+  const settings = await getOrCreateSchoolSettings(db);
+  const todayInfo = getSchoolDateTime(new Date(), settings.timezone);
+  const monthParam = searchParams.get('month') || todayInfo.dateKey.slice(0, 7);
+
+  const [yearStr, monthStr] = monthParam.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const lastDay =
+    Number.isFinite(year) && Number.isFinite(month)
+      ? new Date(Date.UTC(year, month, 0)).getUTCDate()
+      : 31;
+
+  const startDate = `${monthParam}-01`;
+  const endDate = `${monthParam}-${String(lastDay).padStart(2, '0')}`;
+
+  const todayRecord = await db
+    .select()
+    .from(attendanceRecords)
+    .where(
+      and(
+        eq(attendanceRecords.userId, auth.user.id),
+        eq(attendanceRecords.date, todayInfo.dateKey),
+      ),
+    )
+    .get();
+
+  const records = await db
+    .select()
+    .from(attendanceRecords)
+    .where(
+      and(
+        eq(attendanceRecords.userId, auth.user.id),
+        gte(attendanceRecords.date, startDate),
+        lte(attendanceRecords.date, endDate),
+      ),
+    )
+    .orderBy(desc(attendanceRecords.date));
+
+  const faceProfile = await db
+    .select({ id: faceProfiles.id, enrolledAt: faceProfiles.enrolledAt })
+    .from(faceProfiles)
+    .where(eq(faceProfiles.userId, auth.user.id))
+    .get();
+
+  const activeDays = parseActiveDays(settings.activeDays);
+  const effectiveEnd = endDate < todayInfo.dateKey ? endDate : todayInfo.dateKey;
+  const activeDates = enumerateActiveSchoolDates(startDate, effectiveEnd, activeDays);
+  const recordByDate = new Map(records.map((r) => [r.date, r]));
+
+  let hadir = 0;
+  let terlambat = 0;
+  let sakit = 0;
+  let izin = 0;
+  let alpha = 0;
+
+  for (const r of records) {
+    if (r.status === 'HADIR') hadir += 1;
+    else if (r.status === 'TERLAMBAT') terlambat += 1;
+    else if (r.status === 'SAKIT') sakit += 1;
+    else if (r.status === 'IZIN') izin += 1;
+    else if (r.status === 'ALPHA') alpha += 1;
+  }
+
+  for (const d of activeDates) {
+    if (!recordByDate.has(d)) alpha += 1;
+  }
+
+  const formatTime = (iso: string | null) =>
+    iso ? getSchoolDateTime(new Date(iso), settings.timezone).timeHHMM : null;
+
+  return NextResponse.json({
+    today: todayInfo.dateKey,
+    month: monthParam,
+    faceEnrolled: Boolean(faceProfile),
+    todayRecord: todayRecord
+      ? {
+          ...todayRecord,
+          checkInTime: formatTime(todayRecord.checkInAt),
+          checkOutTime: formatTime(todayRecord.checkOutAt),
+        }
+      : null,
+    summary: {
+      hadir,
+      terlambat,
+      sakit,
+      izin,
+      alpha,
+      totalActiveDays: activeDates.length,
+    },
+    records: records.map((r) => ({
+      ...r,
+      checkInTime: formatTime(r.checkInAt),
+      checkOutTime: formatTime(r.checkOutAt),
+      confidencePercent:
+        r.checkInFaceDistance !== null && r.checkInFaceDistance !== undefined
+          ? Math.round(
+              Math.max(0, Math.min(100, (1 - r.checkInFaceDistance / 1.1) * 100)),
+            )
+          : null,
+    })),
+    settings: {
+      schoolName: settings.schoolName,
+      checkInStart: settings.checkInStart,
+      lateThreshold: settings.lateThreshold,
+      checkOutStart: settings.checkOutStart,
+      enforceTimeWindow: settings.enforceTimeWindow,
+      radiusMeters: settings.radiusMeters,
+    },
+  });
+}

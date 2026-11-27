@@ -1,17 +1,21 @@
-node_modules
-.pnpm-store
-.next
-dist
-coverage
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# local runtime data & models
+data/
+public/models/
+
+# env
 .env
 .env.local
+.env.*.local
+
+# os
 .DS_Store
 *.tsbuildinfo
-apps/api/dist
-apps/api/node_modules
-apps/api/coverage
-apps/api/test-results
-apps/api/prisma/dev.db
-apps/api/src/generated/prisma
-apps/web/.next
-apps/web/node_modules
+tmp/
