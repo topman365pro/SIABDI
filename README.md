@@ -402,15 +402,6 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-### Default Demo Accounts (`pnpm db:seed`)
-
-| Role | Identifier / Email | Password | Scope |
-| :--- | :--- | :--- | :--- |
-| **Admin** | `ADM001` or `admin@smansaska.sch.id` | `admin123` | Full school administration |
-| **Guru** | `19840512001` or `budi.guru@smansaska.sch.id` | `guru123` | Homeroom teacher for `X.1` |
-| **Guru** | `19870920002` or `siti.guru@smansaska.sch.id` | `guru123` | Homeroom teacher for `XI.1` |
-| **Siswa** | `2026001` or `siswa1@smansaska.sch.id` | `siswa123` | Student (`Alya Putri Pratama`, `X.1`) |
-
 > Synced production students receive their NIS as username and `NIS_NIS` as initial password (never overwritten on subsequent syncs once changed).
 
 ### Workspace Commands
