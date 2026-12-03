@@ -1,0 +1,644 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { createDatabase, initSchemaSql, type AppDatabase } from '@siabdi/db';
+import {
+  academicYears,
+  attendanceRecords,
+  faceProfiles,
+  schoolCalendarEvents,
+  studentEnrollments,
+  classes,
+  leaveRequests,
+  schoolSettings,
+  users,
+} from '@siabdi/db/schema';
+import {
+  enrollStudentFace,
+  getAttendanceRecap,
+  getAttendanceRecapPage,
+  issueLivenessChallenge,
+  processAttendanceCheck,
+  reviewLeaveRequest,
+} from '@/lib/attendance-service';
+import {
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from '@/lib/auth';
+import {
+  createAttendanceCsvStream,
+  createAttendanceExcelStream,
+  generateAttendanceCsv,
+  generateAttendanceExcel,
+} from '@/lib/export';
+
+import { rolloverAcademicYear } from '@/lib/academic-service';
+import { getAttendanceSnapshot } from '@siabdi/db/calendar';
+
+function makeVector(seed: number, offset = 0): number[] {
+  return Array.from({ length: 128 }, (_, i) =>
+    Number((Math.cos(i * 0.5 + seed) * 0.3 + offset * (i % 2 === 0 ? 1 : -1)).toFixed(6)),
+  );
+}
+
+describe('end-to-end attendance & leave integration', () => {
+  let tmpDir: string;
+  let testDb: AppDatabase;
+  let sqlite: ReturnType<typeof createDatabase>['sqlite'];
+  let studentId: number;
+  let teacherId: number;
+  let classId: number;
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'siabsen-test-'));
+    const conn = createDatabase(path.join(tmpDir, 'test.db'));
+    testDb = conn.db;
+    sqlite = conn.sqlite;
+    initSchemaSql(sqlite);
+
+    const now = new Date().toISOString();
+    await testDb.insert(schoolSettings).values({
+      id: 1,
+      schoolName: 'SMA Negeri 1 Surakarta',
+      schoolAddress: 'Jl. Monginsidi No. 40',
+      latitude: -7.5546,
+      longitude: 110.8241,
+      radiusMeters: 150,
+      maxGpsAccuracyMeters: 250,
+      timezone: 'Asia/Jakarta',
+      checkInStart: '06:00',
+      lateThreshold: '07:15',
+      checkOutStart: '14:00',
+      enforceTimeWindow: true,
+      activeDays: '[1,2,3,4,5]',
+      faceMatchThreshold: 0.5,
+      allowSelfReEnroll: true,
+      updatedAt: now,
+    });
+
+    const [cls] = await testDb
+      .insert(classes)
+      .values({
+        name: 'X.1',
+        gradeLevel: 'X',
+        academicYear: '2026/2027',
+        createdAt: now,
+      })
+      .returning();
+    classId = cls.id;
+
+    const passHash = await hashPassword('secret123');
+    const [teacher] = await testDb
+      .insert(users)
+      .values({
+        name: 'Guru Uji',
+        email: 'guru@test.sch.id',
+        identifier: 'G001',
+        passwordHash: passHash,
+        role: 'GURU',
+        classId,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    teacherId = teacher.id;
+
+    await testDb
+      .update(classes)
+      .set({ homeroomTeacherId: teacherId })
+      .where(eq(classes.id, classId));
+
+    const [student] = await testDb
+      .insert(users)
+      .values({
+        name: 'Siswa Uji',
+        email: 'siswa@test.sch.id',
+        identifier: '2026999',
+        passwordHash: passHash,
+        role: 'SISWA',
+        classId,
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    studentId = student.id;
+  });
+
+  afterEach(() => {
+    sqlite.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('backfills an existing SQLite database once and preserves snapshots on repeat startup', () => {
+    sqlite.exec(`
+      DROP TABLE student_enrollments;
+      DELETE FROM academic_years;
+      DROP INDEX attendance_year_date_idx;
+      ALTER TABLE attendance_records DROP COLUMN class_id;
+      ALTER TABLE attendance_records DROP COLUMN class_name_snapshot;
+      ALTER TABLE attendance_records DROP COLUMN academic_year_id;
+      ALTER TABLE users DROP COLUMN alumni_year;
+      ALTER TABLE school_settings DROP COLUMN weekly_schedules_json;
+      ALTER TABLE school_settings DROP COLUMN tracking_start_date;
+      INSERT INTO attendance_records (user_id, date, status, created_at, updated_at)
+      VALUES (${studentId}, '2026-08-06', 'HADIR', '2026-08-06', '2026-08-06');
+    `);
+    initSchemaSql(sqlite);
+    const before = testDb.select().from(attendanceRecords).get()!;
+    expect(before).toMatchObject({ classId, classNameSnapshot: 'X.1' });
+    expect(before.academicYearId).toBe(testDb.select().from(academicYears).get()?.id);
+    testDb.update(users).set({ classId: null }).where(eq(users.id, studentId)).run();
+    initSchemaSql(sqlite);
+    expect(testDb.select().from(attendanceRecords).get()).toEqual(before);
+    expect(testDb.select().from(academicYears).all()).toHaveLength(1);
+    expect(testDb.select().from(studentEnrollments).all()).toHaveLength(1);
+  });
+
+  it('blocks self attendance and skips closures in multi-day leave and Alpha counts', async () => {
+    const holiday = '2026-08-06';
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-08-07T05:00:00Z'));
+    try {
+      testDb.insert(schoolCalendarEvents).values({
+        title: 'Libur sekolah', startDate: holiday, endDate: holiday, category: 'LIBUR_SEKOLAH', isAttendanceClosed: true,
+      }).run();
+      const [leave] = testDb.insert(leaveRequests).values({
+        userId: studentId, type: 'IZIN', startDate: '2026-08-05', endDate: '2026-08-07', reason: 'Izin keluarga',
+      }).returning().all();
+      await expect(processAttendanceCheck(testDb, {
+        type: 'IN', userId: studentId, now: new Date('2026-08-06T00:00:00Z'),
+        challengeId: 'unused', latitude: -7.5546, longitude: 110.8241,
+        descriptor: makeVector(1), livenessPassed: true,
+      })).rejects.toThrow('Libur sekolah');
+      await reviewLeaveRequest(testDb, { leaveId: leave.id, reviewerId: teacherId, reviewerRole: 'GURU', decision: 'APPROVED' });
+      expect(testDb.select().from(attendanceRecords).orderBy(attendanceRecords.date).all().map((record) => record.date))
+        .toEqual(['2026-08-05', '2026-08-07']);
+      testDb.insert(attendanceRecords).values({ userId: studentId, date: holiday, status: 'ALPHA' }).run();
+      const recap = await getAttendanceRecap(testDb, { startDate: '2026-08-05', endDate: '2026-08-07' });
+      expect(recap.recapRows[0]).toMatchObject({ izin: 2, alpha: 0, totalSchoolDays: 2 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('requires a current dry run, promotes and graduates atomically, and retains historical recap', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-07-01T05:00:00Z'));
+    try {
+      const source = testDb.select().from(academicYears).get()!;
+      const target = testDb.insert(academicYears).values({
+        name: '2027/2028', startDate: '2027-07-01', endDate: '2028-06-30',
+        semester1Start: '2027-07-01', semester1End: '2027-12-31',
+        semester2Start: '2028-01-01', semester2End: '2028-06-30',
+      }).returning().get();
+      const [eleven, twelve] = testDb.insert(classes).values([
+        { name: 'XI.1', gradeLevel: 'XI' }, { name: 'XII.1', gradeLevel: 'XII' },
+      ]).returning().all();
+      const senior = testDb.insert(users).values({
+        name: 'Calon Alumni', email: 'alumni@example.com', identifier: '12-1',
+        passwordHash: 'test', role: 'SISWA', classId: twelve.id,
+      }).returning().get();
+      testDb.insert(faceProfiles).values({ userId: senior.id, descriptorsJson: '[]' }).run();
+      testDb.insert(attendanceRecords).values([studentId, senior.id].map((id) => ({
+        userId: id, date: '2026-08-06', status: 'HADIR' as const, ...getAttendanceSnapshot(testDb, id, '2026-08-06'),
+      }))).run();
+      const plan = { targetYearId: target.id, mappings: [
+        { sourceClassId: classId, action: 'PROMOTED' as const, targetClassId: eleven.id },
+        { sourceClassId: twelve.id, action: 'GRADUATED' as const },
+      ] };
+      const preview = rolloverAcademicYear(testDb, source.id, { ...plan, dryRun: true });
+      expect(preview.summary).toEqual({ promoted: 1, retained: 0, graduated: 1 });
+      expect(() => rolloverAcademicYear(testDb, source.id, { ...plan, dryRun: false })).toThrow(/simulasi/);
+      expect(testDb.select().from(users).where(eq(users.id, senior.id)).get()?.isActive).toBe(true);
+      rolloverAcademicYear(testDb, source.id, { ...plan, dryRun: false, previewToken: preview.previewToken });
+      expect(testDb.select().from(users).where(eq(users.id, studentId)).get()?.classId).toBe(eleven.id);
+      expect(testDb.select().from(users).where(eq(users.id, senior.id)).get()).toMatchObject({ isActive: false, classId: null, alumniYear: source.name });
+      expect(testDb.select().from(faceProfiles).get()?.userId).toBe(senior.id);
+      const range = { startDate: '2026-08-06', endDate: '2026-08-06', academicYearId: source.id };
+      const recap = await getAttendanceRecap(testDb, range);
+      expect(recap.recapRows.map((row) => [row.className, row.hadir])).toEqual([['X.1', 1], ['XII.1', 1]]);
+      expect((await getAttendanceRecapPage(testDb, { ...range, tab: 'classes' })).classSummaries).toHaveLength(2);
+      const seniorRecap = await getAttendanceRecapPage(testDb, { ...range, classId: twelve.id, tab: 'daily' });
+      expect(seniorRecap.dailyRecords[0]).toMatchObject({ className: 'XII.1', userId: senior.id });
+      const newRecap = await getAttendanceRecap(testDb, { startDate: '2027-07-01', endDate: '2027-07-01', academicYearId: target.id });
+      expect(newRecap.recapRows.map((row) => row.className)).toEqual(['XI.1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hashes passwords and signs/verifies JWT session tokens', async () => {
+    const hash = await hashPassword('siswa123');
+    expect(await verifyPassword('siswa123', hash)).toBe(true);
+    expect(await verifyPassword('wrong', hash)).toBe(false);
+
+    const token = await signSessionToken({
+      id: studentId,
+      name: 'Siswa Uji',
+      email: 'siswa@test.sch.id',
+      identifier: '2026999',
+      role: 'SISWA',
+      classId,
+    });
+    const decoded = await verifySessionToken(token);
+    expect(decoded?.id).toBe(studentId);
+    expect(decoded?.role).toBe('SISWA');
+  });
+
+  it('enrolls face, validates geofence & face match, and records check-in/out', async () => {
+    const samples = [makeVector(1, 0), makeVector(1, 0.01), makeVector(1, 0.015)];
+    await enrollStudentFace(testDb, {
+      userId: studentId,
+      descriptors: samples,
+      thumbnailPath: 'faces/demo.jpg',
+    });
+
+    // Reject outside geofence
+    const ch1 = await issueLivenessChallenge(testDb, studentId);
+    await expect(
+      processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch1.challengeId,
+        descriptor: makeVector(1, 0.005),
+        latitude: -7.565, // >1 km away
+        longitude: 110.835,
+        accuracy: 20,
+        livenessPassed: true,
+        now: new Date('2026-11-26T00:00:00Z'), // 07:00 WIB
+      }),
+    ).rejects.toThrow(/di luar area sekolah/i);
+
+    // Reject wrong face
+    await expect(
+      processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch1.challengeId,
+        descriptor: makeVector(9, 0),
+        latitude: -7.5546,
+        longitude: 110.8241,
+        accuracy: 20,
+        livenessPassed: true,
+        now: new Date('2026-11-26T00:00:00Z'),
+      }),
+    ).rejects.toThrow(/Wajah tidak cocok/i);
+
+    // Accept valid check-in (07:25 WIB -> TERLAMBAT 10 mins)
+    const resIn = await processAttendanceCheck(testDb, {
+      userId: studentId,
+      type: 'IN',
+      challengeId: ch1.challengeId,
+      descriptor: makeVector(1, 0.005),
+      latitude: -7.5547,
+      longitude: 110.8242,
+      accuracy: 15,
+      livenessPassed: true,
+      photoPath: 'attendance/in.jpg',
+      now: new Date('2026-11-26T00:25:00Z'),
+    });
+    expect(resIn.record.status).toBe('TERLAMBAT');
+    expect(resIn.record.lateMinutes).toBe(10);
+
+    // Prevent reusing consumed challenge token
+    await expect(
+      processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'OUT',
+        challengeId: ch1.challengeId,
+        descriptor: makeVector(1, 0.005),
+        latitude: -7.5547,
+        longitude: 110.8242,
+        accuracy: 15,
+        livenessPassed: true,
+        now: new Date('2026-11-26T07:15:00Z'),
+      }),
+    ).rejects.toThrow(/sudah digunakan/i);
+
+    // Valid check-out with new challenge (14:15 WIB)
+    const ch2 = await issueLivenessChallenge(testDb, studentId);
+    const resOut = await processAttendanceCheck(testDb, {
+      userId: studentId,
+      type: 'OUT',
+      challengeId: ch2.challengeId,
+      descriptor: makeVector(1, 0.008),
+      latitude: -7.5546,
+      longitude: 110.8241,
+      accuracy: 15,
+      livenessPassed: true,
+      now: new Date('2026-11-26T07:15:00Z'),
+    });
+    expect(resOut.record.checkOutAt).toBeTruthy();
+  });
+
+  it('approves leave request, syncs attendance_records, and generates CSV + Excel', async () => {
+    const now = new Date().toISOString();
+    const [leave] = await testDb
+      .insert(leaveRequests)
+      .values({
+        userId: studentId,
+        type: 'SAKIT',
+        startDate: '2026-11-23',
+        endDate: '2026-11-24',
+        reason: 'Demam tinggi sesuai surat dokter',
+        status: 'PENDING',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    const approved = await reviewLeaveRequest(testDb, {
+      leaveId: leave.id,
+      reviewerId: teacherId,
+      reviewerRole: 'GURU',
+      decision: 'APPROVED',
+      reviewNote: 'Semoga lekas sembuh',
+    });
+    expect(approved.status).toBe('APPROVED');
+
+    const synced = await testDb
+      .select()
+      .from(attendanceRecords)
+      .where(eq(attendanceRecords.userId, studentId));
+    expect(synced.map((r) => r.date).sort()).toEqual(['2026-11-23', '2026-11-24']);
+    expect(synced.every((r) => r.status === 'SAKIT')).toBe(true);
+
+    const recap = await getAttendanceRecap(testDb, {
+      startDate: '2026-11-23',
+      endDate: '2026-11-25',
+      classId,
+    });
+    expect(recap.recapRows[0].sakit).toBe(2);
+    expect(recap.recapRows[0].alpha).toBe(1); // 2026-11-25 had no record
+
+    const csv = generateAttendanceCsv(recap.recapRows, recap.dailyExportRows);
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(csv).toContain('Siswa Uji');
+
+    const xlsx = await generateAttendanceExcel(
+      recap.recapRows,
+      recap.dailyExportRows,
+      {
+        schoolName: 'SMA Negeri 1 Surakarta',
+        startDate: '2026-11-23',
+        endDate: '2026-11-25',
+        classLabel: 'Kelas X.1',
+      },
+    );
+    expect(xlsx.byteLength).toBeGreaterThan(1000);
+
+    // Streaming CSV & XLSX parity
+    const csvStream = createAttendanceCsvStream(
+      recap.recapRows,
+      recap.dailyExportRows,
+    );
+    const streamedCsv = Buffer.from(
+      await new Response(csvStream).arrayBuffer(),
+    ).toString('utf8');
+    expect(streamedCsv).toBe(csv + '\r\n');
+
+    const xlsxStream = createAttendanceExcelStream(
+      recap.recapRows,
+      recap.dailyExportRows,
+      {
+        schoolName: 'SMA Negeri 1 Surakarta',
+        startDate: '2026-11-23',
+        endDate: '2026-11-25',
+        classLabel: 'Kelas X.1',
+      },
+    );
+    const streamedXlsxBuf = Buffer.from(
+      await new Response(xlsxStream).arrayBuffer(),
+    );
+    const parsedWb = new ExcelJS.Workbook();
+    await parsedWb.xlsx.load(streamedXlsxBuf as unknown as ArrayBuffer);
+    expect(parsedWb.worksheets.map((s) => s.name)).toEqual([
+      'Kelas X.1',
+      'Log Harian',
+    ]);
+    expect(parsedWb.getWorksheet('Kelas X.1')?.rowCount).toBeGreaterThanOrEqual(4);
+    expect(parsedWb.getWorksheet('Log Harian')?.rowCount).toBe(3);
+
+    // Multi-class summary, natural class sorting, and multi-sheet Excel + grouped CSV
+    const [clsX10] = await testDb
+      .insert(classes)
+      .values({
+        name: 'X.10',
+        gradeLevel: 'X',
+        academicYear: '2026/2027',
+        createdAt: now,
+      })
+      .returning();
+    const passHash2 = await hashPassword('secret123');
+    await testDb.insert(users).values({
+      name: 'Siswa Sepuluh',
+      email: 'siswa10@test.sch.id',
+      identifier: '2026998',
+      passwordHash: passHash2,
+      role: 'SISWA',
+      classId: clsX10.id,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const classSummariesPage = await getAttendanceRecapPage(testDb, {
+      startDate: '2026-11-23',
+      endDate: '2026-11-25',
+      tab: 'classes',
+    });
+    expect(classSummariesPage.classSummaries.map((c) => c.className)).toEqual([
+      'X.1',
+      'X.10',
+    ]);
+    expect(classSummariesPage.classSummaries[0].sakit).toBe(2);
+    expect(classSummariesPage.classSummaries[1].alpha).toBe(3);
+
+    const multiRecap = await getAttendanceRecap(testDb, {
+      startDate: '2026-11-23',
+      endDate: '2026-11-25',
+    });
+    const multiCsv = generateAttendanceCsv(
+      multiRecap.recapRows,
+      multiRecap.dailyExportRows,
+    );
+    expect(multiCsv).toContain('RINGKASAN KEHADIRAN PER KELAS');
+    expect(multiCsv).toContain('KELAS X.1 (1 SISWA)');
+    expect(multiCsv).toContain('KELAS X.10 (1 SISWA)');
+    const multiCsvStream = createAttendanceCsvStream(
+      multiRecap.recapRows,
+      multiRecap.dailyExportRows,
+    );
+    const streamedMultiCsv = Buffer.from(
+      await new Response(multiCsvStream).arrayBuffer(),
+    ).toString('utf8');
+    expect(streamedMultiCsv).toBe(multiCsv + '\r\n');
+
+    const multiXlsxStream = createAttendanceExcelStream(
+      multiRecap.recapRows,
+      multiRecap.dailyExportRows,
+      {
+        schoolName: 'SMA Negeri 1 Surakarta',
+        startDate: '2026-11-23',
+        endDate: '2026-11-25',
+        classLabel: 'Semua Kelas',
+      },
+    );
+    const multiWb = new ExcelJS.Workbook();
+    await multiWb.xlsx.load(
+      (await new Response(multiXlsxStream).arrayBuffer()) as ArrayBuffer,
+    );
+    expect(multiWb.worksheets.map((s) => s.name)).toEqual([
+      'Ringkasan Per Kelas',
+      'Kelas X.1',
+      'Kelas X.10',
+      'Log Harian',
+    ]);
+
+    // Paginated recap matches full recap
+    const pageRecap = await getAttendanceRecapPage(testDb, {
+      startDate: '2026-11-23',
+      endDate: '2026-11-25',
+      classId,
+      tab: 'recap',
+      page: 1,
+      limit: 50,
+    });
+    expect(pageRecap.totalRecap).toBe(1);
+    expect(pageRecap.totalDaily).toBe(2);
+    expect(pageRecap.recapRows).toEqual(recap.recapRows);
+
+    const pageDaily = await getAttendanceRecapPage(testDb, {
+      startDate: '2026-11-23',
+      endDate: '2026-11-25',
+      classId,
+      tab: 'daily',
+      page: 1,
+      limit: 50,
+    });
+    expect(pageDaily.dailyRecords.length).toBe(2);
+  });
+
+  describe('short attendance delivery interruptions', () => {
+    const issuedAt = '2026-11-26T00:16:00.000Z';
+    const scan = {
+      type: 'IN' as const,
+      descriptor: makeVector(1, 0.005),
+      latitude: -7.5546,
+      longitude: 110.8241,
+      accuracy: 15,
+      livenessPassed: true,
+    };
+
+    beforeEach(async () => {
+      await enrollStudentFace(testDb, {
+        userId: studentId,
+        descriptors: [makeVector(1, 0), makeVector(1, 0.01), makeVector(1, 0.015)],
+      });
+    });
+
+    it('returns only session data and clamps an early capture to challenge creation', async () => {
+      const challenge = await issueLivenessChallenge(testDb, studentId, new Date(issuedAt));
+      expect(challenge).not.toHaveProperty('settings');
+      expect(challenge.todayRecord).toBeNull();
+      expect(challenge.todayStatus.isOpen).toBe(true);
+
+      const result = await processAttendanceCheck(testDb, {
+        ...scan, userId: studentId, challengeId: challenge.challengeId,
+        capturedAt: '2026-11-26T00:10:00.000Z', now: new Date('2026-11-26T00:17:00.000Z'),
+      });
+      expect(result.todayRecord).toEqual({ status: 'TERLAMBAT', checkInTime: '07:16', checkOutTime: null });
+      expect(result.record.checkInAt).toBe(issuedAt);
+    });
+
+    it('clamps a future capture to server arrival', async () => {
+      const challenge = await issueLivenessChallenge(testDb, studentId, new Date(issuedAt));
+      const arrival = new Date('2026-11-26T00:17:00.000Z');
+      const result = await processAttendanceCheck(testDb, {
+        ...scan, userId: studentId, challengeId: challenge.challengeId,
+        capturedAt: '2026-11-26T01:00:00.000Z', now: arrival,
+      });
+      expect(result.record.checkInAt).toBe(arrival.toISOString());
+    });
+
+    it('accepts delivery during the grace period and acknowledges retries of the same operation', async () => {
+      const challenge = await issueLivenessChallenge(testDb, studentId, new Date(issuedAt));
+      const persistPhoto = vi.fn(async () => 'attendance/queued.jpg');
+      const input = {
+        ...scan, userId: studentId, challengeId: challenge.challengeId,
+        capturedAt: '2026-11-26T00:17:00.000Z', now: new Date('2026-11-26T00:30:00.000Z'),
+        persistPhoto,
+      };
+      const first = await processAttendanceCheck(testDb, input);
+      const retry = await processAttendanceCheck(testDb, input);
+      expect(first.record.checkInAt).toBe(input.capturedAt);
+      expect(retry).toMatchObject({ alreadyRecorded: true, record: { id: first.record.id } });
+      expect(persistPhoto).toHaveBeenCalledTimes(1);
+      expect(testDb.select().from(attendanceRecords).all()).toHaveLength(1);
+      await expect(processAttendanceCheck(testDb, { ...input, type: 'OUT' })).rejects.toThrow(/sudah digunakan/i);
+    });
+
+    it.each([
+      ['2026-11-26T00:17:00.000Z', '2026-11-26T00:34:00.001Z'],
+      ['2026-11-26T00:20:00.000Z', '2026-11-26T00:30:00.000Z'],
+    ])('rejects a capture or delivery beyond its deadline (%s, %s)', async (capturedAt, receivedAt) => {
+      const challenge = await issueLivenessChallenge(testDb, studentId, new Date(issuedAt));
+      await expect(processAttendanceCheck(testDb, {
+        ...scan, userId: studentId, challengeId: challenge.challengeId,
+        capturedAt, now: new Date(receivedAt),
+      })).rejects.toThrow(/kedaluwarsa/i);
+    });
+  });
+
+  it('skips persistPhoto on failed validation and rejects reused challenge tokens', async () => {
+    const samples = [makeVector(2, 0), makeVector(2, 0.01), makeVector(2, 0.015)];
+    await enrollStudentFace(testDb, {
+      userId: studentId,
+      descriptors: samples,
+      thumbnailPath: 'faces/demo2.jpg',
+    });
+
+    const ch = await issueLivenessChallenge(testDb, studentId);
+    const persistSpy = vi.fn(async (dateKey: string) => `attendance/${dateKey}/test.jpg`);
+
+    // Geofence failure should NOT call persistPhoto
+    await expect(
+      processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch.challengeId,
+        descriptor: makeVector(2, 0.005),
+        latitude: -7.58,
+        longitude: 110.85,
+        accuracy: 15,
+        livenessPassed: true,
+        persistPhoto: persistSpy,
+        now: new Date('2026-11-26T00:00:00Z'),
+      }),
+    ).rejects.toThrow(/di luar area sekolah/i);
+    expect(persistSpy).not.toHaveBeenCalled();
+
+    // Valid check-in calls persistPhoto with school dateKey
+    const okRes = await processAttendanceCheck(testDb, {
+      userId: studentId,
+      type: 'IN',
+      challengeId: ch.challengeId,
+      descriptor: makeVector(2, 0.005),
+      latitude: -7.5546,
+      longitude: 110.8241,
+      accuracy: 15,
+      livenessPassed: true,
+      persistPhoto: persistSpy,
+      now: new Date('2026-11-26T00:00:00Z'),
+    });
+    expect(persistSpy).toHaveBeenCalledWith('2026-11-26');
+    expect(okRes.record.checkInPhotoPath).toBe('attendance/2026-11-26/test.jpg');
+  });
+});

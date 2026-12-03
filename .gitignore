@@ -9,13 +9,18 @@ next-env.d.ts
 # local runtime data & models
 data/
 public/models/
+apps/web/public/models/
 
 # env
 .env
 .env.local
 .env.*.local
 
-# os
+# os & build artifacts
 .DS_Store
 *.tsbuildinfo
 tmp/
+
+# local untracked exports & unrelated archives
+output/
+arham-notebook.zip

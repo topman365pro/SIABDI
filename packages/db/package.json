@@ -1,0 +1,35 @@
+{
+  "name": "@siabdi/db",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./calendar": "./src/calendar-service.ts",
+    "./student-sync": "./src/student-sync.ts"
+  },
+  "scripts": {
+    "db:push": "node -e \"const fs=require('fs'),path=require('path');fs.mkdirSync(path.resolve('../../data'),{recursive:true})\" && drizzle-kit push --force",
+    "db:seed": "tsx scripts/seed.ts",
+    "db:setup": "pnpm db:push && pnpm db:seed",
+    "db:sync-students": "tsx scripts/sync-students.ts",
+    "db:seed-class-accounts": "tsx scripts/seed-class-accounts.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node -e \"console.log('@siabdi/db: covered by @siabdi/web integration suite')\""
+  },
+  "dependencies": {
+    "@siabdi/core": "workspace:*",
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.10.0",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "^5.8.2"
+  }
+}

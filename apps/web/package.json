@@ -1,0 +1,41 @@
+{
+  "name": "@siabdi/web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "node scripts/copy-models.mjs && next build",
+    "start": "next start",
+    "models:copy": "node scripts/copy-models.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "postinstall": "node scripts/copy-models.mjs"
+  },
+  "dependencies": {
+    "@siabdi/core": "workspace:*",
+    "@siabdi/db": "workspace:*",
+    "@vladmandic/face-api": "^1.7.15",
+    "drizzle-orm": "^0.45.4",
+    "exceljs": "^4.4.0",
+    "jose": "^6.2.18",
+    "leaflet": "^1.9.4",
+    "lucide-react": "^1.81.0",
+    "next": "^16.4.6",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/leaflet": "^1.9.16",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "bcryptjs": "^3.0.3",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

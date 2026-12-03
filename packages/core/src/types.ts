@@ -1,0 +1,64 @@
+export const USER_ROLES = ['ADMIN', 'GURU', 'SISWA'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const ATTENDANCE_STATUSES = [
+  'HADIR',
+  'TERLAMBAT',
+  'SAKIT',
+  'IZIN',
+  'ALPHA',
+] as const;
+export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
+
+export const LEAVE_TYPES = ['SAKIT', 'IZIN'] as const;
+export type LeaveType = (typeof LEAVE_TYPES)[number];
+
+export const LEAVE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'] as const;
+export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
+
+export const TURN_DIRECTIONS = ['LEFT', 'RIGHT'] as const;
+export type TurnDirection = (typeof TURN_DIRECTIONS)[number];
+
+export const RECORDED_BY_SOURCES = ['SELF', 'LEAVE_APPROVAL', 'MANUAL'] as const;
+export type RecordedBySource = (typeof RECORDED_BY_SOURCES)[number];
+
+export const CALENDAR_CATEGORIES = [
+  'LIBUR_NASIONAL',
+  'CUTI_BERSAMA',
+  'LIBUR_SEKOLAH',
+  'KEGIATAN_KHUSUS',
+  'JADWAL_KHUSUS',
+] as const;
+export type CalendarCategory = (typeof CALENDAR_CATEGORIES)[number];
+
+export interface SchoolSettingsSchedule {
+  timezone: string;
+  checkInStart: string;
+  lateThreshold: string;
+  checkOutStart: string;
+  enforceTimeWindow: boolean;
+  activeDays: string;
+  weeklySchedulesJson?: string | null;
+}
+
+export interface CalendarEventLike {
+  id: number;
+  title: string;
+  startDate: string;
+  endDate: string;
+  category: CalendarCategory;
+  isAttendanceClosed: boolean;
+  customCheckInStart: string | null;
+  customLateThreshold: string | null;
+  customCheckOutStart: string | null;
+  academicYearId?: number | null;
+  notes?: string | null;
+  bypassTimeWindow: boolean;
+  sourceKey: string | null;
+}
+
+export interface AttendanceRecordLike {
+  checkInAt: string | null;
+  checkOutAt: string | null;
+  status: AttendanceStatus;
+}

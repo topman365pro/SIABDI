@@ -8,12 +8,12 @@ mkdir -p "$(dirname "$DB_PATH")" "$UP_DIR"
 
 if [ "${AUTO_SEED:-true}" = "true" ] && [ ! -f "$DB_PATH" ]; then
   echo "[siabsen] Database belum ada di $DB_PATH, menjalankan seed awal..."
-  ./node_modules/.bin/tsx scripts/seed.ts
+  ./packages/db/node_modules/.bin/tsx packages/db/scripts/seed.ts
 fi
 
 if [ "${AUTO_SYNC_STUDENTS:-false}" = "true" ] && [ -n "${INTAKE_DATABASE_URL:-}" ]; then
   echo "[siabsen] Menyinkronkan daftar siswa dari INTAKE_DATABASE_URL..."
-  ./node_modules/.bin/tsx scripts/sync-students.ts
+  ./packages/db/node_modules/.bin/tsx packages/db/scripts/sync-students.ts
 fi
 
 exec "$@"

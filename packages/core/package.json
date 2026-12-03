@@ -1,0 +1,32 @@
+{
+  "name": "@siabdi/core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./attendance-rules": "./src/attendance-rules.ts",
+    "./attendance-session": "./src/attendance-session.ts",
+    "./calendar-validation": "./src/calendar-validation.ts",
+    "./class-sort": "./src/class-sort.ts",
+    "./face-math": "./src/face-math.ts",
+    "./geo": "./src/geo.ts",
+    "./id-holidays-presets": "./src/id-holidays-presets.ts",
+    "./password": "./src/password.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
