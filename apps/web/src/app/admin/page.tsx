@@ -2,11 +2,16 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, ScanFace, Settings, Users } from 'lucide-react';
+import { ArrowUpRight, Eye, ScanFace, Settings, ShieldAlert, Users } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { StatusBadge } from '@/components/StatusBadge';
+import { SpoofRiskBadge, StatusBadge } from '@/components/StatusBadge';
 import { TrendChart, type TrendPoint } from '@/components/TrendChart';
 import { useCurrentUser } from '@/lib/use-current-user';
+import {
+  AttendanceDetailModal,
+  type AttendanceInspectTarget,
+} from '@/components/AttendanceDetailModal';
+import type { SpoofReviewStatus, SpoofSignal } from '@siabdi/core/gps-spoof';
 
 import { Feedback, Field, buttonClass, inputClass, panelClass, primaryClass, requestJson } from '@/components/AcademicAdminUI';
 import { SchoolDayBanner } from '@/components/SchoolDayBanner';
@@ -36,6 +41,8 @@ interface AdminSummaryPayload {
     attendanceRateToday: number;
     pendingLeavesCount: number;
     faceEnrolledCount: number;
+    spoofFlaggedCount: number;
+    spoofTotalToday: number;
   };
   trend: TrendPoint[];
   classBreakdown: Array<{
@@ -53,7 +60,19 @@ interface AdminSummaryPayload {
     status: string;
     checkInTime: string | null;
     distanceMeters: number | null;
+    spoofFlagged?: boolean;
+    spoofScore?: number;
+    spoofReviewStatus?: SpoofReviewStatus | null;
   }>;
+  spoofAlerts: Array<
+    AttendanceInspectTarget & {
+      recordId: number;
+      spoofFlagged: boolean;
+      spoofScore: number;
+      spoofSignals: SpoofSignal[];
+      spoofReviewStatus: SpoofReviewStatus;
+    }
+  >;
 }
 
 export default function AdminDashboardPage() {
@@ -73,6 +92,7 @@ export default function AdminDashboardPage() {
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [inspecting, setInspecting] = useState<AttendanceInspectTarget | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -268,6 +288,117 @@ export default function AdminDashboardPage() {
           </Link>
         </div>
 
+        {/* Panel: Terindikasi Spoofing */}
+        <section
+          aria-label="Terindikasi Spoofing"
+          className={`rounded-xl border bg-white p-4 sm:p-5 ${
+            (summary?.kpis.spoofFlaggedCount ?? 0) > 0
+              ? 'border-[#ebc6c2]'
+              : 'border-[#dfe7e1]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg ${
+                  (summary?.kpis.spoofFlaggedCount ?? 0) > 0
+                    ? 'bg-[#f9ebe8] text-[#8b352c]'
+                    : 'bg-[#edf5ea] text-[#1c5439]'
+                }`}
+              >
+                <ShieldAlert className="h-4 w-4" />
+              </span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-lg font-bold text-[#15372b]">
+                    Terindikasi Spoofing
+                  </h2>
+                  {(summary?.kpis.spoofFlaggedCount ?? 0) > 0 ? (
+                    <span className="rounded-full bg-[#f9ebe8] px-2.5 py-0.5 text-xs font-bold text-[#8b352c] tabular-nums">
+                      {summary?.kpis.spoofFlaggedCount} perlu ditinjau
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-[#edf5ea] px-2.5 py-0.5 text-xs font-bold text-[#1c5439] tabular-nums">
+                      Aman · {summary?.kpis.spoofTotalToday ?? 0} indikasi
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#586b60]">
+                  Deteksi heuristik anomali GPS pada {summary?.selectedDate || 'hari ini'} sesuai filter.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/admin/rekap?tab=daily&spoofOnly=true"
+              className="text-xs font-bold text-[#245b43] hover:underline"
+            >
+              Lihat riwayat di Rekap →
+            </Link>
+          </div>
+
+          {!summary || isLoadingScope ? (
+            <p className="mt-3 text-sm text-[#586b60]">Memeriksa anomali GPS…</p>
+          ) : summary.spoofAlerts.length === 0 ? (
+            <p className="mt-3 rounded-[10px] bg-[#f8faf9] px-4 py-3 text-sm text-[#586b60]">
+              Tidak ada indikasi GPS spoofing pada tanggal ini.
+            </p>
+          ) : (
+            <div className="mt-4 divide-y divide-[#f0f3f1] rounded-[10px] border border-[#f0e2e0] bg-[#fffdfc]">
+              {summary.spoofAlerts.map((item) => (
+                <div
+                  key={item.recordId}
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#15372b]">{item.name}</span>
+                      <span className="text-xs text-[#586b60]">
+                        ({item.className} · {item.identifier})
+                      </span>
+                      <StatusBadge status={item.status} />
+                      <SpoofRiskBadge
+                        score={item.spoofScore}
+                        reviewStatus={item.spoofReviewStatus}
+                      />
+                      <span className="text-xs font-bold text-[#8b352c] tabular-nums">
+                        Skor {item.spoofScore}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#586b60] tabular-nums">
+                      Masuk {item.checkInTime || '-'} · Pulang {item.checkOutTime || '-'}
+                      {item.distanceMeters !== null ? ` · Jarak ${item.distanceMeters} m` : ''}
+                      {item.checkInAccuracyM !== null && item.checkInAccuracyM !== undefined
+                        ? ` · Akurasi ±${item.checkInAccuracyM} m`
+                        : ''}
+                    </div>
+                    {item.spoofSignals.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {item.spoofSignals.slice(0, 3).map((sig) => (
+                          <span
+                            key={sig.code}
+                            title={sig.detail}
+                            className="rounded-[5px] border border-[#ebc6c2] bg-[#f9ebe8] px-2 py-0.5 text-[11px] font-semibold text-[#8b352c]"
+                          >
+                            {sig.label} (+{sig.points})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspecting(item)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-[#dce4de] bg-white px-3 py-1.5 text-xs font-bold text-[#15372b] hover:bg-[#edf3ed] cursor-pointer"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Tinjau
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         <div className="grid items-start gap-4 lg:grid-cols-[2fr_1fr]">
           <section className={panelClass}>
             <div className="flex flex-wrap items-baseline justify-between gap-3">
@@ -394,11 +525,18 @@ export default function AdminDashboardPage() {
                       ({act.className} · {act.identifier})
                     </span>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     <span className="text-xs text-[#586b60] tabular-nums">
                       {act.checkInTime || '-'}{' '}
                       {act.distanceMeters !== null ? `· ${act.distanceMeters} m` : ''}
                     </span>
+                    {act.spoofFlagged && (
+                      <SpoofRiskBadge
+                        score={act.spoofScore ?? 0}
+                        reviewStatus={act.spoofReviewStatus}
+                        compact
+                      />
+                    )}
                     <StatusBadge status={act.status} />
                   </div>
                 </div>
@@ -407,6 +545,14 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       </div>
+
+      {inspecting && (
+        <AttendanceDetailModal
+          target={inspecting}
+          onClose={() => setInspecting(null)}
+          onUpdated={() => setRefresh((value) => value + 1)}
+        />
+      )}
     </AppShell>
   );
 }

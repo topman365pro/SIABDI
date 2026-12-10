@@ -6,4 +6,5 @@ export * from './calendar-validation';
 export * from './class-sort';
 export * from './face-math';
 export * from './geo';
+export * from './gps-spoof';
 export * from './id-holidays-presets';

@@ -184,8 +184,18 @@ export function initSchemaSql(sqlite: Database.Database): void {
     ensureColumn(sqlite, 'attendance_records', 'class_id', 'INTEGER');
     ensureColumn(sqlite, 'attendance_records', 'class_name_snapshot', 'TEXT');
     ensureColumn(sqlite, 'attendance_records', 'academic_year_id', 'INTEGER REFERENCES academic_years(id)');
+    ensureColumn(sqlite, 'attendance_records', 'check_in_spoof_score', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(sqlite, 'attendance_records', 'check_in_spoof_signals_json', 'TEXT');
+    ensureColumn(sqlite, 'attendance_records', 'check_out_spoof_score', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(sqlite, 'attendance_records', 'check_out_spoof_signals_json', 'TEXT');
+    ensureColumn(sqlite, 'attendance_records', 'spoof_flagged', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(sqlite, 'attendance_records', 'spoof_review_status', "TEXT NOT NULL DEFAULT 'UNREVIEWED'");
+    ensureColumn(sqlite, 'attendance_records', 'spoof_reviewed_by_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+    ensureColumn(sqlite, 'attendance_records', 'spoof_reviewed_at', 'TEXT');
+    ensureColumn(sqlite, 'attendance_records', 'spoof_review_note', 'TEXT');
     sqlite.exec(`
       CREATE INDEX IF NOT EXISTS attendance_year_date_idx ON attendance_records(academic_year_id, date);
+      CREATE INDEX IF NOT EXISTS attendance_spoof_idx ON attendance_records(spoof_flagged, spoof_review_status, date);
     `);
     ensureAcademicBaseline(sqlite);
   }).immediate();

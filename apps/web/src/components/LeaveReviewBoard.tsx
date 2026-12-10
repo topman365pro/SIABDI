@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Paperclip, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ClipboardCheck, Paperclip, X } from 'lucide-react';
+import type { LeaveReviewDecision, LeaveStatus } from '@siabdi/core/types';
 import { StatusBadge } from '@/components/StatusBadge';
 
 interface LeaveRow {
@@ -14,14 +15,28 @@ interface LeaveRow {
   endDate: string;
   reason: string;
   attachmentPath: string | null;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: LeaveStatus;
   reviewNote: string | null;
   reviewerName: string | null;
 }
 
+const FILTER_TABS = [
+  { key: 'PENDING', label: 'Menunggu' },
+  { key: 'APPROVED', label: 'Disetujui' },
+  { key: 'MARKED_PRESENT', label: 'Masuk' },
+  { key: 'REJECTED', label: 'Ditolak' },
+  { key: 'ALL', label: 'Semua' },
+] as const;
+
+const REVIEW_FEEDBACK: Record<LeaveReviewDecision, string> = {
+  APPROVED: 'Pengajuan disetujui dan tercatat di rekap absensi.',
+  MARKED_PRESENT: 'Siswa ditandai masuk di rekap absensi.',
+  REJECTED: 'Pengajuan telah ditolak.',
+};
+
 export function LeaveReviewBoard() {
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
-  const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>(
+  const [filter, setFilter] = useState<'ALL' | LeaveStatus>(
     'PENDING',
   );
   const [page, setPage] = useState(1);
@@ -54,7 +69,7 @@ export function LeaveReviewBoard() {
     load();
   }, [load]);
 
-  async function handleReview(id: number, decision: 'APPROVED' | 'REJECTED') {
+  async function handleReview(id: number, decision: LeaveReviewDecision) {
     setBusyId(id);
     setFeedback(null);
     try {
@@ -71,11 +86,7 @@ export function LeaveReviewBoard() {
         setFeedback(json.error || 'Gagal memproses pengajuan.');
         return;
       }
-      setFeedback(
-        decision === 'APPROVED'
-          ? 'Pengajuan disetujui & otomatis tercatat pada rekap absensi.'
-          : 'Pengajuan telah ditolak.',
-      );
+      setFeedback(REVIEW_FEEDBACK[decision]);
       await load();
     } finally {
       setBusyId(null);
@@ -85,18 +96,13 @@ export function LeaveReviewBoard() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-[9px] border border-[#dfe7e1] bg-white p-1">
-          {[
-            { key: 'PENDING', label: 'Menunggu' },
-            { key: 'APPROVED', label: 'Disetujui' },
-            { key: 'REJECTED', label: 'Ditolak' },
-            { key: 'ALL', label: 'Semua' },
-          ].map((tab) => (
+        <div className="inline-flex flex-wrap rounded-[9px] border border-[#dfe7e1] bg-white p-1">
+          {FILTER_TABS.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => {
-                setFilter(tab.key as 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED');
+                setFilter(tab.key);
                 setPage(1);
               }}
               className={`rounded-[7px] px-3 py-1.5 text-xs font-bold cursor-pointer ${
@@ -112,7 +118,7 @@ export function LeaveReviewBoard() {
       </div>
 
       {feedback && (
-        <div className="rounded-[10px] border border-[#b9d4b3] bg-[#edf5ea] px-4 py-2.5 text-xs font-semibold text-[#1c5439]">
+        <div role="status" className="rounded-[10px] border border-[#b9d4b3] bg-[#edf5ea] px-4 py-2.5 text-xs font-semibold text-[#1c5439]">
           {feedback}
         </div>
       )}
@@ -130,7 +136,7 @@ export function LeaveReviewBoard() {
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-display text-base font-bold text-[#15372b]">
                       {l.studentName}
                     </span>
@@ -193,7 +199,16 @@ export function LeaveReviewBoard() {
                       className="inline-flex items-center gap-1 rounded-[7px] bg-[#154d42] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#226351] cursor-pointer"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      Setujui
+                      Tandai Izin
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === l.id}
+                      onClick={() => handleReview(l.id, 'MARKED_PRESENT')}
+                      className="inline-flex items-center gap-1 rounded-[7px] border border-[#c6d8cb] bg-[#edf3ed] px-3 py-2 text-xs font-bold text-[#154d42] hover:bg-[#dfeae1] cursor-pointer"
+                    >
+                      <ClipboardCheck className="h-3.5 w-3.5" />
+                      Tandai Masuk
                     </button>
                   </div>
                 </div>

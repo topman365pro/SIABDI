@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@siabdi/db';
-import { classes, leaveRequests, users, type LeaveStatus } from '@siabdi/db/schema';
+import { classes, leaveRequests, users, LEAVE_STATUSES } from '@siabdi/db/schema';
 import { handleApiError } from '@/lib/api-helpers';
 import { requireAuth } from '@/lib/auth';
 import {
@@ -54,15 +54,8 @@ export async function GET(request: Request) {
     }
 
     if (statusFilter && statusFilter !== 'ALL') {
-      if (
-        statusFilter === 'PENDING' ||
-        statusFilter === 'APPROVED' ||
-        statusFilter === 'REJECTED'
-      ) {
-        conditions.push(eq(leaveRequests.status, statusFilter as LeaveStatus));
-      } else {
-        conditions.push(sql`1 = 0`);
-      }
+      const status = LEAVE_STATUSES.find((value) => value === statusFilter);
+      conditions.push(status ? eq(leaveRequests.status, status) : sql`1 = 0`);
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
@@ -208,23 +201,21 @@ export async function POST(request: Request) {
       );
     }
 
-    if (parsed.type === 'SAKIT' && !notifiedSchool) {
+    if (!notifiedSchool) {
       return NextResponse.json(
         { error: 'Konfirmasi bahwa wali kelas dan guru BK sudah diberi tahu.' },
         { status: 400 },
       );
     }
 
-    if (parsed.type === 'IZIN' && !attachment) {
+    if (!attachment) {
       return NextResponse.json(
-        { error: 'Dokumen pendukung wajib diunggah untuk izin keperluan.' },
+        { error: 'Dokumen pendukung wajib diunggah.' },
         { status: 400 },
       );
     }
 
-    if (attachment) {
-      attachmentPath = await saveUploadedAttachment(attachment, 'leaves');
-    }
+    attachmentPath = await saveUploadedAttachment(attachment, 'leaves');
 
     const now = new Date().toISOString();
     const [created] = await db

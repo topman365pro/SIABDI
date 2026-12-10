@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { MapPin, ScanFace, X } from 'lucide-react';
-import { StatusBadge } from '@/components/StatusBadge';
+import { CheckCircle2, MapPin, ScanFace, ShieldAlert, X } from 'lucide-react';
+import { SpoofRiskBadge, StatusBadge } from '@/components/StatusBadge';
+import type { SpoofReviewStatus, SpoofSignal } from '@siabdi/core/gps-spoof';
 
 export interface AttendanceInspectTarget {
+  id?: number;
+  recordId?: number | null;
   userId: number;
   name: string;
   identifier: string;
@@ -15,11 +18,18 @@ export interface AttendanceInspectTarget {
   checkOutTime?: string | null;
   lateMinutes?: number;
   distanceMeters?: number | null;
+  checkInAccuracyM?: number | null;
+  checkOutAccuracyM?: number | null;
   faceConfidencePercent?: number | null;
   checkInPhotoPath?: string | null;
   checkOutPhotoPath?: string | null;
   checkInLat?: number | null;
   checkInLng?: number | null;
+  spoofFlagged?: boolean;
+  spoofScore?: number;
+  spoofSignals?: SpoofSignal[];
+  spoofReviewStatus?: SpoofReviewStatus | string | null;
+  spoofReviewNote?: string | null;
   notes?: string | null;
 }
 
@@ -37,8 +47,49 @@ export function AttendanceDetailModal({
   );
   const [lateMinutes, setLateMinutes] = useState<number>(target.lateMinutes ?? 0);
   const [notes, setNotes] = useState<string>(target.notes || '');
+  const [spoofReviewNote, setSpoofReviewNote] = useState<string>(
+    target.spoofReviewNote || '',
+  );
+  const [reviewingSpoof, setReviewingSpoof] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const effectiveRecordId = target.recordId ?? target.id ?? null;
+  const showSpoofPanel = Boolean(
+    target.spoofFlagged || (target.spoofSignals && target.spoofSignals.length > 0),
+  );
+
+  async function handleSpoofReview(
+    decision: 'CONFIRMED_VALID' | 'CONFIRMED_SPOOF',
+    markAsAlpha = false,
+  ) {
+    if (!effectiveRecordId) return;
+    setReviewingSpoof(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/attendance/spoof-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recordId: effectiveRecordId,
+          decision,
+          markAsAlpha,
+          reviewNote: spoofReviewNote,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Gagal menyimpan tinjauan GPS spoofing.');
+        return;
+      }
+      onUpdated();
+      onClose();
+    } catch {
+      setError('Terjadi kesalahan koneksi.');
+    } finally {
+      setReviewingSpoof(false);
+    }
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -125,6 +176,89 @@ export function AttendanceDetailModal({
               </div>
             </div>
           </div>
+
+          {showSpoofPanel && (
+            <div className="space-y-3 rounded-[12px] border border-[#ebc6c2] bg-[#fdf6f5] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-[#8b352c]" />
+                  <span className="font-display text-sm font-bold text-[#15372b]">
+                    Analisis Anomali GPS
+                  </span>
+                  <SpoofRiskBadge
+                    score={target.spoofScore ?? 0}
+                    reviewStatus={target.spoofReviewStatus}
+                  />
+                </div>
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold text-[#8b352c] border border-[#ebc6c2] tabular-nums">
+                  Skor {target.spoofScore ?? 0}/100
+                </span>
+              </div>
+
+              {(target.checkInLat != null && target.checkInLng != null) && (
+                <div className="text-xs text-[#586b60] tabular-nums">
+                  Koordinat masuk:{' '}
+                  <span className="font-semibold text-[#15372b]">
+                    {target.checkInLat.toFixed(6)}, {target.checkInLng.toFixed(6)}
+                  </span>
+                  {target.checkInAccuracyM !== null && target.checkInAccuracyM !== undefined
+                    ? ` · Akurasi ±${target.checkInAccuracyM} m`
+                    : ''}
+                </div>
+              )}
+
+              {target.spoofSignals && target.spoofSignals.length > 0 && (
+                <ul className="space-y-1.5">
+                  {target.spoofSignals.map((sig) => (
+                    <li
+                      key={sig.code}
+                      className="flex items-start justify-between gap-3 rounded-[8px] border border-[#f0d8d5] bg-white px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-[#15372b]">{sig.label}</div>
+                        <div className="text-[#586b60]">{sig.detail}</div>
+                      </div>
+                      <span className="shrink-0 font-bold text-[#8b352c] tabular-nums">
+                        +{sig.points}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {effectiveRecordId && (
+                <div className="space-y-2 border-t border-[#f0d8d5] pt-3">
+                  <input
+                    type="text"
+                    value={spoofReviewNote}
+                    onChange={(e) => setSpoofReviewNote(e.target.value)}
+                    placeholder="Catatan tinjauan (opsional)..."
+                    className="w-full rounded-[8px] border border-[#dfe7e1] bg-white px-3 py-1.5 text-xs text-[#15372b]"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={reviewingSpoof}
+                      onClick={() => void handleSpoofReview('CONFIRMED_VALID', false)}
+                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#b9d4b3] bg-[#edf5ea] px-3 py-1.5 text-xs font-bold text-[#1c5439] hover:bg-[#e1efdc] disabled:opacity-50 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Tandai Valid
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reviewingSpoof}
+                      onClick={() => void handleSpoofReview('CONFIRMED_SPOOF', true)}
+                      className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#8b352c] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#722820] disabled:opacity-50 cursor-pointer"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Konfirmasi Spoof &amp; Ubah Alpha
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {(target.checkInPhotoPath || target.checkOutPhotoPath) && (
             <div className="grid gap-4 sm:grid-cols-2">

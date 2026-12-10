@@ -9,13 +9,14 @@ import {
   Eye,
   Layers,
   Search,
+  ShieldAlert,
   Users,
 } from 'lucide-react';
 import {
   AttendanceDetailModal,
   type AttendanceInspectTarget,
 } from '@/components/AttendanceDetailModal';
-import { StatusBadge } from '@/components/StatusBadge';
+import { SpoofRiskBadge, StatusBadge } from '@/components/StatusBadge';
 import type { ClassSummaryExportRow, RecapExportRow } from '@/lib/export';
 
 import type { AcademicYear } from '@siabdi/db/schema';
@@ -62,7 +63,22 @@ export function AttendanceRecapView({
   const [tab, setTab] = useState<'classes' | 'recap' | 'daily'>(() =>
     classes.length > 1 ? 'classes' : 'recap',
   );
+  const [spoofOnly, setSpoofOnly] = useState(false);
   const userChangedTabRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'daily') {
+      userChangedTabRef.current = true;
+      setTab('daily');
+    }
+    if (params.get('spoofOnly') === 'true') {
+      userChangedTabRef.current = true;
+      setTab('daily');
+      setSpoofOnly(true);
+    }
+  }, []);
 
   const [page, setPage] = useState(1);
   const [totalClasses, setTotalClasses] = useState(0);
@@ -128,6 +144,7 @@ export function AttendanceRecapView({
       if (academicYearId) params.set('academicYearId', academicYearId);
       if (semester) params.set('semester', semester);
       if (debouncedSearch) params.set('search', debouncedSearch);
+      if (tab === 'daily' && spoofOnly) params.set('spoofOnly', 'true');
 
       try {
         const res = await fetch(`/api/attendance/records?${params.toString()}`, {
@@ -151,7 +168,7 @@ export function AttendanceRecapView({
         }
       }
     },
-    [startDate, endDate, classId, academicYearId, semester, debouncedSearch, tab, page],
+    [startDate, endDate, classId, academicYearId, semester, debouncedSearch, tab, page, spoofOnly],
   );
 
   useEffect(() => {
@@ -401,6 +418,24 @@ export function AttendanceRecapView({
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Kembali ke Semua Kelas
+          </button>
+        )}
+
+        {tab === 'daily' && (
+          <button
+            type="button"
+            onClick={() => {
+              setSpoofOnly((prev) => !prev);
+              setPage(1);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-[7px] border px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+              spoofOnly
+                ? 'border-[#ebc6c2] bg-[#f9ebe8] text-[#8b352c]'
+                : 'border-[#dce4de] bg-white text-[#586b60] hover:bg-[#f0f5ed]'
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Hanya Terindikasi Spoofing
           </button>
         )}
       </div>
@@ -690,7 +725,16 @@ export function AttendanceRecapView({
                     </td>
                     <td className="px-4 py-3">{d.className}</td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={d.status} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge status={d.status} />
+                        {d.spoofFlagged && (
+                          <SpoofRiskBadge
+                            score={d.spoofScore ?? 0}
+                            reviewStatus={d.spoofReviewStatus}
+                            compact
+                          />
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs tabular-nums">
                       {d.checkInTime || '-'} / {d.checkOutTime || '-'}
@@ -704,7 +748,7 @@ export function AttendanceRecapView({
                     <td className="px-4 py-3 text-right">
                       <button
                         type="button"
-                        onClick={() => setInspecting(d)}
+                        onClick={() => setInspecting({ ...d, recordId: d.id })}
                         className="inline-flex items-center gap-1 rounded-[6px] border border-[#dce4de] px-2.5 py-1 text-xs font-semibold text-[#15372b] hover:bg-[#edf3ed] cursor-pointer"
                       >
                         <Eye className="h-3.5 w-3.5" />

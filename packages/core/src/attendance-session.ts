@@ -1,4 +1,5 @@
 import type { SchoolDayStatus } from './attendance-rules';
+import type { GpsClientTelemetry } from './gps-spoof';
 
 export const ATTENDANCE_RETRY_MS = 15 * 60_000;
 
@@ -31,4 +32,5 @@ export interface AttendanceSubmission {
   livenessPassed: boolean;
   snapshotDataUrl: string | null;
   capturedAt: string;
+  gpsTelemetry?: GpsClientTelemetry;
 }

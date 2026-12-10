@@ -7,11 +7,13 @@ import {
   AttendanceDetailModal,
   type AttendanceInspectTarget,
 } from '@/components/AttendanceDetailModal';
-import { StatusBadge } from '@/components/StatusBadge';
+import { SpoofRiskBadge, StatusBadge } from '@/components/StatusBadge';
 import { useCurrentUser } from '@/lib/use-current-user';
+import type { SpoofReviewStatus, SpoofSignal } from '@siabdi/core/gps-spoof';
 
 interface RosterRow {
   userId: number;
+  recordId: number | null;
   name: string;
   identifier: string;
   classId: number | null;
@@ -27,6 +29,12 @@ interface RosterRow {
   checkOutPhotoPath: string | null;
   checkInLat: number | null;
   checkInLng: number | null;
+  checkInAccuracyM: number | null;
+  spoofFlagged: boolean;
+  spoofScore: number;
+  spoofSignals: SpoofSignal[];
+  spoofReviewStatus: SpoofReviewStatus | null;
+  spoofReviewNote: string | null;
   notes: string | null;
 }
 
@@ -213,7 +221,16 @@ export default function GuruDashboardPage() {
                     </td>
                     <td className="px-4 py-3">{r.className}</td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={r.status} />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge status={r.status} />
+                        {r.spoofFlagged && (
+                          <SpoofRiskBadge
+                            score={r.spoofScore}
+                            reviewStatus={r.spoofReviewStatus}
+                            compact
+                          />
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-xs tabular-nums">
                       {r.checkInTime || '-'} / {r.checkOutTime || '-'}

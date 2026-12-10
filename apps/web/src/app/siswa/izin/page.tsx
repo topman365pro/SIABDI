@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import type { LeaveStatus } from '@siabdi/core/types';
 import { FilePlus2, Paperclip } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -13,7 +14,7 @@ interface LeaveItem {
   endDate: string;
   reason: string;
   attachmentPath: string | null;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status: LeaveStatus;
   reviewNote: string | null;
   reviewerName: string | null;
   createdAt: string;
@@ -174,32 +175,31 @@ export default function SiswaIzinPage() {
               />
             </div>
 
-            {type === 'SAKIT' && (
-              <label className="flex items-start gap-2 text-sm text-[#253832]">
-                <input
-                  type="checkbox"
-                  name="notifiedSchool"
-                  value="true"
-                  required
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-[#154d42]"
-                />
-                <span>
-                  saya sudah menginformasikan wali kelas dan guru BK secara langsung melalui japri WA atau metode lainnya
-                </span>
-              </label>
-            )}
+            <label className="flex items-start gap-2 text-sm text-[#253832]">
+              <input
+                key={type}
+                type="checkbox"
+                name="notifiedSchool"
+                value="true"
+                required
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#154d42]"
+              />
+              <span>
+                saya sudah menginformasikan wali kelas dan guru BK secara langsung melalui japri WA atau metode lainnya
+              </span>
+            </label>
 
             <label className="block">
               <span className="mb-1 block text-xs font-semibold text-[#586b60]">
                 {type === 'SAKIT'
-                  ? 'Bukti Surat Dokter / Orang Tua (Opsional)'
-                  : 'Dokumen Pendukung (Wajib)'}
-                {' · JPG/PNG/WebP/PDF maks. 5 MB'}
+                  ? 'Bukti Surat Dokter / Orang Tua'
+                  : 'Dokumen Pendukung'}
+                {' (Wajib) · JPG/PNG/WebP/PDF maks. 5 MB'}
               </span>
               <input
                 type="file"
                 name="attachment"
-                required={type === 'IZIN'}
+                required
                 accept="image/jpeg,image/png,image/webp,application/pdf"
                 className="w-full text-xs text-[#586b60] file:mr-3 file:rounded-[7px] file:border file:border-[#dce4de] file:bg-[#f8faf9] file:px-3 file:py-1.5 file:font-semibold file:text-[#15372b]"
               />

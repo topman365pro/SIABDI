@@ -24,6 +24,7 @@ import {
 } from '@siabdi/core/face-math';
 
 import type { AttendanceSessionInfo, AttendanceSubmission, AttendanceSubmitSuccess } from '@siabdi/core/attendance-session';
+import type { GpsClientTelemetry } from '@siabdi/core/gps-spoof';
 import { savePending, sendAttendance } from '@/lib/pending-attendance';
 
 interface ChallengeData extends AttendanceSessionInfo {
@@ -38,6 +39,7 @@ export function FaceAttendanceCamera({
   latitude,
   longitude,
   accuracy,
+  getGpsTelemetry,
   onSuccess,
   onSessionInfo,
 }: {
@@ -47,6 +49,7 @@ export function FaceAttendanceCamera({
   latitude: number | null;
   longitude: number | null;
   accuracy: number | null;
+  getGpsTelemetry?: () => GpsClientTelemetry;
   onSuccess: (result: AttendanceSubmitSuccess) => void;
   onSessionInfo: (session: AttendanceSessionInfo) => void;
 }) {
@@ -62,6 +65,7 @@ export function FaceAttendanceCamera({
     longitude,
     accuracy,
     mode,
+    getGpsTelemetry,
     onSuccess,
     onSessionInfo,
   });
@@ -71,6 +75,7 @@ export function FaceAttendanceCamera({
     longitude,
     accuracy,
     mode,
+    getGpsTelemetry,
     onSuccess,
     onSessionInfo,
   };
@@ -209,6 +214,7 @@ export function FaceAttendanceCamera({
           livenessPassed: true,
           capturedAt: new Date().toISOString(),
           snapshotDataUrl: captureVideoSnapshot(videoRef.current, 360, 0.72),
+          gpsTelemetry: latestPropsRef.current.getGpsTelemetry?.(),
         };
 
         let delivery;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   CheckCircle2,
@@ -17,15 +17,35 @@ import {
 import { GeofenceMap } from '@/components/GeofenceMap';
 import { StatusBadge } from '@/components/StatusBadge';
 import { calculateDistanceMeters } from '@siabdi/core/geo';
+import type { GpsClientTelemetry, GpsSample } from '@siabdi/core/gps-spoof';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { usePendingAttendance } from '@/lib/pending-attendance';
 import type { AttendanceSessionInfo, AttendanceSubmitSuccess } from '@siabdi/core/attendance-session';
+
+function detectGeolocationApiTampering(): boolean {
+  try {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return false;
+    const geo = navigator.geolocation;
+    if (
+      Object.prototype.hasOwnProperty.call(geo, 'getCurrentPosition') ||
+      Object.prototype.hasOwnProperty.call(geo, 'watchPosition')
+    ) {
+      return true;
+    }
+    const getPosStr = Function.prototype.toString.call(geo.getCurrentPosition);
+    const watchPosStr = Function.prototype.toString.call(geo.watchPosition);
+    return !getPosStr.includes('[native code]') || !watchPosStr.includes('[native code]');
+  } catch {
+    return false;
+  }
+}
 
 export default function SiswaAbsenPage() {
   const { data: me, loading } = useCurrentUser();
   const queue = usePendingAttendance(me?.user.id);
   const [session, setSession] = useState<AttendanceSessionInfo | null>(null);
   const [selectedMode, setMode] = useState<'IN' | 'OUT' | null>(null);
+  const gpsSamplesRef = useRef<GpsSample[]>([]);
   const [gps, setGps] = useState<{
     lat: number | null;
     lng: number | null;
@@ -33,6 +53,37 @@ export default function SiswaAbsenPage() {
     error: string | null;
     loading: boolean;
   }>({ lat: null, lng: null, accuracy: null, error: null, loading: true });
+
+  const recordGpsSample = useCallback((pos: GeolocationPosition) => {
+    const sample: GpsSample = {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null,
+      altitude: pos.coords.altitude ?? null,
+      altitudeAccuracy: pos.coords.altitudeAccuracy ?? null,
+      speed: pos.coords.speed ?? null,
+      heading: pos.coords.heading ?? null,
+      timestamp: pos.timestamp || Date.now(),
+    };
+    const prev = gpsSamplesRef.current;
+    const last = prev[prev.length - 1];
+    if (
+      last &&
+      last.timestamp === sample.timestamp &&
+      last.latitude === sample.latitude &&
+      last.longitude === sample.longitude
+    ) {
+      return;
+    }
+    gpsSamplesRef.current = [...prev.slice(-9), sample];
+  }, []);
+
+  const getGpsTelemetry = useCallback((): GpsClientTelemetry => {
+    return {
+      samples: [...gpsSamplesRef.current],
+      apiTampered: detectGeolocationApiTampering(),
+    };
+  }, []);
 
   const [submitted, setSubmitted] = useState<AttendanceSubmitSuccess | null>(null);
   const successResult = submitted ?? queue.result;
@@ -55,6 +106,7 @@ export default function SiswaAbsenPage() {
     setGps((prev) => ({ ...prev, loading: true, error: null }));
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        recordGpsSample(pos);
         setGps({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
@@ -77,13 +129,14 @@ export default function SiswaAbsenPage() {
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 },
     );
-  }, []);
+  }, [recordGpsSample]);
 
   useEffect(() => {
     refreshGps();
     if (!('geolocation' in navigator)) return;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        recordGpsSample(pos);
         setGps({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
@@ -95,10 +148,10 @@ export default function SiswaAbsenPage() {
       () => {
         // Keep last state; manual refresh remains available
       },
-      { enableHighAccuracy: true, maximumAge: 10000 },
+      { enableHighAccuracy: true, maximumAge: 2000 },
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [refreshGps]);
+  }, [refreshGps, recordGpsSample]);
 
   if (loading || !me) {
     return (
@@ -267,6 +320,7 @@ export default function SiswaAbsenPage() {
                 latitude={gps.lat}
                 longitude={gps.lng}
                 accuracy={gps.accuracy}
+                getGpsTelemetry={getGpsTelemetry}
                 onSessionInfo={setSession}
                 onSuccess={setSubmitted}
               />

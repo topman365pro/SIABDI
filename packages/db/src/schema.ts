@@ -14,6 +14,7 @@ import {
   LEAVE_STATUSES,
   LEAVE_TYPES,
   RECORDED_BY_SOURCES,
+  SPOOF_REVIEW_STATUSES,
   TURN_DIRECTIONS,
   USER_ROLES,
   type AttendanceStatus,
@@ -21,6 +22,7 @@ import {
   type LeaveStatus,
   type LeaveType,
   type RecordedBySource,
+  type SpoofReviewStatus,
   type TurnDirection,
   type UserRole,
 } from '@siabdi/core';
@@ -31,6 +33,7 @@ export {
   LEAVE_STATUSES,
   LEAVE_TYPES,
   RECORDED_BY_SOURCES,
+  SPOOF_REVIEW_STATUSES,
   TURN_DIRECTIONS,
   USER_ROLES,
   type AttendanceStatus,
@@ -38,6 +41,7 @@ export {
   type LeaveStatus,
   type LeaveType,
   type RecordedBySource,
+  type SpoofReviewStatus,
   type TurnDirection,
   type UserRole,
 };
@@ -199,6 +203,22 @@ export const attendanceRecords = sqliteTable(
       .$type<RecordedBySource>()
       .notNull()
       .default('SELF'),
+    checkInSpoofScore: integer('check_in_spoof_score').notNull().default(0),
+    checkInSpoofSignalsJson: text('check_in_spoof_signals_json'),
+    checkOutSpoofScore: integer('check_out_spoof_score').notNull().default(0),
+    checkOutSpoofSignalsJson: text('check_out_spoof_signals_json'),
+    spoofFlagged: integer('spoof_flagged', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    spoofReviewStatus: text('spoof_review_status')
+      .$type<SpoofReviewStatus>()
+      .notNull()
+      .default('UNREVIEWED'),
+    spoofReviewedById: integer('spoof_reviewed_by_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    spoofReviewedAt: text('spoof_reviewed_at'),
+    spoofReviewNote: text('spoof_review_note'),
     createdAt: text('created_at')
       .notNull()
       .$defaultFn(() => new Date().toISOString()),
@@ -214,6 +234,7 @@ export const attendanceRecords = sqliteTable(
     index('attendance_year_date_idx').on(table.academicYearId, table.date),
     index('attendance_check_in_photo_idx').on(table.checkInPhotoPath),
     index('attendance_check_out_photo_idx').on(table.checkOutPhotoPath),
+    index('attendance_spoof_idx').on(table.spoofFlagged, table.spoofReviewStatus, table.date),
   ],
 );
 

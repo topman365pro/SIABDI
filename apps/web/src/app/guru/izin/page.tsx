@@ -32,8 +32,8 @@ export default function GuruIzinPage() {
             Persetujuan Sakit & Izin Siswa
           </h1>
           <p className="mt-1 text-sm text-[#586b60]">
-            Pengajuan yang disetujui akan otomatis mengisi catatan absensi siswa pada
-            rentang tanggal sekolah aktif.
+            Tandai izin atau masuk untuk memperbarui rekap absensi pada hari sekolah aktif
+            dalam rentang pengajuan.
           </p>
         </div>
 

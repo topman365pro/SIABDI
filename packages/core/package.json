@@ -12,6 +12,7 @@
     "./class-sort": "./src/class-sort.ts",
     "./face-math": "./src/face-math.ts",
     "./geo": "./src/geo.ts",
+    "./gps-spoof": "./src/gps-spoof.ts",
     "./id-holidays-presets": "./src/id-holidays-presets.ts",
     "./password": "./src/password.ts"
   },

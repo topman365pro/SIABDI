@@ -13,7 +13,10 @@ export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
 export const LEAVE_TYPES = ['SAKIT', 'IZIN'] as const;
 export type LeaveType = (typeof LEAVE_TYPES)[number];
 
-export const LEAVE_STATUSES = ['PENDING', 'APPROVED', 'REJECTED'] as const;
+export const LEAVE_REVIEW_DECISIONS = ['APPROVED', 'MARKED_PRESENT', 'REJECTED'] as const;
+export type LeaveReviewDecision = (typeof LEAVE_REVIEW_DECISIONS)[number];
+
+export const LEAVE_STATUSES = ['PENDING', ...LEAVE_REVIEW_DECISIONS] as const;
 export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
 
 export const TURN_DIRECTIONS = ['LEFT', 'RIGHT'] as const;
@@ -21,6 +24,13 @@ export type TurnDirection = (typeof TURN_DIRECTIONS)[number];
 
 export const RECORDED_BY_SOURCES = ['SELF', 'LEAVE_APPROVAL', 'MANUAL'] as const;
 export type RecordedBySource = (typeof RECORDED_BY_SOURCES)[number];
+
+export const SPOOF_REVIEW_STATUSES = [
+  'UNREVIEWED',
+  'CONFIRMED_VALID',
+  'CONFIRMED_SPOOF',
+] as const;
+export type SpoofReviewStatus = (typeof SPOOF_REVIEW_STATUSES)[number];
 
 export const CALENDAR_CATEGORIES = [
   'LIBUR_NASIONAL',

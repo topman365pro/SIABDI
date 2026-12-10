@@ -48,6 +48,7 @@ export async function GET(request: Request) {
     const classIdParam = searchParams.get('classId');
     const classId = classIdParam ? Number(classIdParam) : undefined;
     const statusParam = searchParams.get('status') as AttendanceStatus | null;
+    const onlySpoofFlagged = searchParams.get('spoofOnly') === 'true';
     const search = searchParams.get('search') || undefined;
     const tabParam = searchParams.get('tab');
     const tab =
@@ -97,6 +98,7 @@ export async function GET(request: Request) {
       classId,
       allowedClassIds,
       statusFilter: statusParam || undefined,
+      onlySpoofFlagged,
       search,
       tab,
       page,

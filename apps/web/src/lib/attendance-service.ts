@@ -9,6 +9,7 @@ import {
   isNull,
   lt,
   lte,
+  ne,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -25,6 +26,7 @@ import {
   users,
   type AttendanceStatus,
   type SchoolSettings,
+  type SpoofReviewStatus,
   type TurnDirection,
   type UserRole,
 } from '@siabdi/db/schema';
@@ -44,7 +46,16 @@ import {
   verifyFaceMatch,
 } from '@siabdi/core/face-math';
 import { validateGeofence } from '@siabdi/core/geo';
+import {
+  evaluateGpsSpoof,
+  getSpoofRiskLevel,
+  parseSpoofSignals,
+  type GpsClientTelemetry,
+  type SpoofRiskLevel,
+  type SpoofSignal,
+} from '@siabdi/core/gps-spoof';
 import { naturalSortClassNames } from '@siabdi/db/student-sync';
+import type { LeaveReviewDecision } from '@siabdi/core/types';
 import { ATTENDANCE_RETRY_MS, type AttendanceSessionInfo } from '@siabdi/core/attendance-session';
 import { getAttendanceSnapshot, getEnrollmentRoster, readSchoolCalendar } from '@siabdi/db/calendar';
 import { deleteUploadFile } from '@/lib/uploads';
@@ -304,6 +315,43 @@ function requireActiveAttendanceStudent(database: AppDatabase, userId: number) {
   if (!active) throw new ServiceError('Akun siswa sudah tidak aktif.', 403);
 }
 
+export function combineRecordSpoofInfo(record: {
+  checkInSpoofScore?: number | null;
+  checkInSpoofSignalsJson?: string | null;
+  checkOutSpoofScore?: number | null;
+  checkOutSpoofSignalsJson?: string | null;
+}): {
+  spoofScore: number;
+  spoofRiskLevel: SpoofRiskLevel;
+  spoofSignals: SpoofSignal[];
+} {
+  const merged = new Map<string, SpoofSignal>();
+  for (const sig of [
+    ...parseSpoofSignals(record.checkInSpoofSignalsJson),
+    ...parseSpoofSignals(record.checkOutSpoofSignalsJson),
+  ]) {
+    const existing = merged.get(sig.code);
+    if (!existing || sig.points > existing.points) {
+      merged.set(sig.code, sig);
+    }
+  }
+  const spoofScore = Math.max(
+    record.checkInSpoofScore ?? 0,
+    record.checkOutSpoofScore ?? 0,
+  );
+  return {
+    spoofScore,
+    spoofRiskLevel: getSpoofRiskLevel(spoofScore),
+    spoofSignals: Array.from(merged.values()),
+  };
+}
+
+function subtractDaysFromDateKey(dateKey: string, days: number): string {
+  const dt = new Date(`${dateKey}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() - days);
+  return dt.toISOString().slice(0, 10);
+}
+
 export async function processAttendanceCheck(
   database: AppDatabase,
   input: {
@@ -315,6 +363,7 @@ export async function processAttendanceCheck(
     longitude: number;
     accuracy?: number | null;
     livenessPassed: boolean;
+    gpsTelemetry?: GpsClientTelemetry | null;
     photoPath?: string | null;
     persistPhoto?: (dateKey: string) => Promise<string | null>;
     now?: Date;
@@ -500,6 +549,94 @@ export async function processAttendanceCheck(
     finalPhotoPath = persistedPhotoPath;
   }
 
+  // 5. Evaluate GPS spoofing heuristics (non-blocking flag & risk scoring)
+  const cutoffDateKey = subtractDaysFromDateKey(dt.dateKey, 14);
+  const [priorUserRows, otherUsersTodayRows] = await Promise.all([
+    database
+      .select({
+        date: attendanceRecords.date,
+        checkInLat: attendanceRecords.checkInLat,
+        checkInLng: attendanceRecords.checkInLng,
+        checkOutLat: attendanceRecords.checkOutLat,
+        checkOutLng: attendanceRecords.checkOutLng,
+      })
+      .from(attendanceRecords)
+      .where(
+        and(
+          eq(attendanceRecords.userId, input.userId),
+          eq(attendanceRecords.recordedBy, 'SELF'),
+          gte(attendanceRecords.date, cutoffDateKey),
+          ne(attendanceRecords.date, dt.dateKey),
+        ),
+      ),
+    database
+      .select({
+        userId: attendanceRecords.userId,
+        checkInLat: attendanceRecords.checkInLat,
+        checkInLng: attendanceRecords.checkInLng,
+        checkOutLat: attendanceRecords.checkOutLat,
+        checkOutLng: attendanceRecords.checkOutLng,
+      })
+      .from(attendanceRecords)
+      .where(
+        and(
+          eq(attendanceRecords.date, dt.dateKey),
+          ne(attendanceRecords.userId, input.userId),
+          eq(attendanceRecords.recordedBy, 'SELF'),
+        ),
+      ),
+  ]);
+
+  const priorUserPoints: Array<{ date: string; latitude: number; longitude: number }> = [];
+  for (const row of priorUserRows) {
+    if (row.checkInLat !== null && row.checkInLng !== null) {
+      priorUserPoints.push({ date: row.date, latitude: row.checkInLat, longitude: row.checkInLng });
+    }
+    if (row.checkOutLat !== null && row.checkOutLng !== null) {
+      priorUserPoints.push({ date: row.date, latitude: row.checkOutLat, longitude: row.checkOutLng });
+    }
+  }
+
+  const otherUsersTodayPoints: Array<{ userId: number; latitude: number; longitude: number }> = [];
+  for (const row of otherUsersTodayRows) {
+    if (row.checkInLat !== null && row.checkInLng !== null) {
+      otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkInLat, longitude: row.checkInLng });
+    }
+    if (row.checkOutLat !== null && row.checkOutLng !== null) {
+      otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkOutLat, longitude: row.checkOutLng });
+    }
+  }
+
+  const previousSameDayPoint =
+    input.type === 'OUT' &&
+    preExistingRecord?.checkInLat !== null &&
+    preExistingRecord?.checkInLat !== undefined &&
+    preExistingRecord?.checkInLng !== null &&
+    preExistingRecord?.checkInLng !== undefined &&
+    preExistingRecord?.checkInAt
+      ? {
+          latitude: preExistingRecord.checkInLat,
+          longitude: preExistingRecord.checkInLng,
+          accuracy: preExistingRecord.checkInAccuracyM,
+          timestampMs: Date.parse(preExistingRecord.checkInAt),
+        }
+      : null;
+
+  const spoofEval = evaluateGpsSpoof({
+    latitude: input.latitude,
+    longitude: input.longitude,
+    accuracy: input.accuracy,
+    schoolLat: settings.latitude,
+    schoolLng: settings.longitude,
+    capturedAtMs: effectiveMs,
+    telemetry: input.gpsTelemetry,
+    previousSameDayPoint,
+    priorUserPoints,
+    otherUsersTodayPoints,
+  });
+  const spoofSignalsJson =
+    spoofEval.signals.length > 0 ? JSON.stringify(spoofEval.signals) : null;
+
   try {
     if (input.type === 'IN' && evalIn) {
       const record = database.transaction((tx) => {
@@ -567,6 +704,13 @@ export async function processAttendanceCheck(
               checkInLivenessPassed: true,
               lateMinutes: checkInEval.lateMinutes,
               recordedBy: 'SELF',
+              checkInSpoofScore: spoofEval.score,
+              checkInSpoofSignalsJson: spoofSignalsJson,
+              spoofFlagged: spoofEval.flagged,
+              spoofReviewStatus: 'UNREVIEWED',
+              spoofReviewedById: null,
+              spoofReviewedAt: null,
+              spoofReviewNote: null,
               updatedAt: nowIso,
             })
             .where(eq(attendanceRecords.id, existingRecord.id))
@@ -591,6 +735,10 @@ export async function processAttendanceCheck(
             checkInLivenessPassed: true,
             lateMinutes: checkInEval.lateMinutes,
             recordedBy: 'SELF',
+            checkInSpoofScore: spoofEval.score,
+            checkInSpoofSignalsJson: spoofSignalsJson,
+            spoofFlagged: spoofEval.flagged,
+            spoofReviewStatus: 'UNREVIEWED',
             createdAt: nowIso,
             updatedAt: nowIso,
           })
@@ -642,6 +790,7 @@ export async function processAttendanceCheck(
         );
       }
 
+      const combinedFlagged = Boolean(existingRecord.spoofFlagged || spoofEval.flagged);
       return tx
         .update(attendanceRecords)
         .set({
@@ -653,6 +802,17 @@ export async function processAttendanceCheck(
           checkOutFaceDistance: faceResult.minDistance,
           checkOutPhotoPath: finalPhotoPath,
           checkOutLivenessPassed: true,
+          checkOutSpoofScore: spoofEval.score,
+          checkOutSpoofSignalsJson: spoofSignalsJson,
+          spoofFlagged: combinedFlagged,
+          ...(spoofEval.flagged
+            ? {
+                spoofReviewStatus: 'UNREVIEWED' as SpoofReviewStatus,
+                spoofReviewedById: null,
+                spoofReviewedAt: null,
+                spoofReviewNote: null,
+              }
+            : {}),
           updatedAt: nowIso,
         })
         .where(eq(attendanceRecords.id, existingRecord.id))
@@ -680,7 +840,7 @@ export async function reviewLeaveRequest(
     leaveId: number;
     reviewerId: number;
     reviewerRole: UserRole;
-    decision: 'APPROVED' | 'REJECTED';
+    decision: LeaveReviewDecision;
     reviewNote?: string;
   },
 ) {
@@ -739,7 +899,15 @@ export async function reviewLeaveRequest(
 
     if (!reviewed) throw new ServiceError('Pengajuan sudah ditinjau.', 409);
 
-    if (input.decision === 'APPROVED') {
+    if (input.decision !== 'REJECTED') {
+      const markedPresent = input.decision === 'MARKED_PRESENT';
+      const attendance = {
+        status: markedPresent ? ('HADIR' as const) : leave.type,
+        leaveRequestId: leave.id,
+        notes: markedPresent ? reviewed.reviewNote : leave.reason,
+        recordedBy: 'LEAVE_APPROVAL' as const,
+        updatedAt: nowIso,
+      };
       const targetDates = enumerateActiveSchoolDates(
         leave.startDate,
         leave.endDate,
@@ -753,22 +921,18 @@ export async function reviewLeaveRequest(
             userId: leave.userId,
             ...getAttendanceSnapshot(tx, leave.userId, dateKey),
             date: dateKey,
-            status: leave.type,
-            leaveRequestId: leave.id,
-            notes: leave.reason,
-            recordedBy: 'LEAVE_APPROVAL',
+            ...attendance,
             createdAt: nowIso,
-            updatedAt: nowIso,
           })
           .onConflictDoUpdate({
             target: [attendanceRecords.userId, attendanceRecords.date],
             set: {
-              status: leave.type,
-              leaveRequestId: leave.id,
-              notes: leave.reason,
-              recordedBy: 'LEAVE_APPROVAL',
-              updatedAt: nowIso,
+              ...attendance,
+              ...(markedPresent ? { lateMinutes: 0 } : {}),
             },
+            setWhere: markedPresent
+              ? and(ne(attendanceRecords.status, 'HADIR'), ne(attendanceRecords.status, 'TERLAMBAT'))
+              : undefined,
           })
           .run();
       }
@@ -932,6 +1096,7 @@ export async function getAttendanceRecapPage(
     classId?: number;
     allowedClassIds?: number[];
     statusFilter?: AttendanceStatus;
+    onlySpoofFlagged?: boolean;
     search?: string;
     tab?: 'classes' | 'recap' | 'daily';
     page?: number;
@@ -976,6 +1141,9 @@ export async function getAttendanceRecapPage(
   ];
   if (input.statusFilter) {
     dailyConds.push(eq(attendanceRecords.status, input.statusFilter));
+  }
+  if (input.onlySpoofFlagged) {
+    dailyConds.push(eq(attendanceRecords.spoofFlagged, true));
   }
   const dailyWhere = and(...dailyConds);
 
@@ -1297,6 +1465,18 @@ export async function getAttendanceRecapPage(
         checkOutLat: r.checkOutLat,
         checkOutLng: r.checkOutLng,
         checkOutDistanceM: r.checkOutDistanceM,
+        checkInAccuracyM:
+          r.checkInAccuracyM !== null && r.checkInAccuracyM !== undefined
+            ? Math.round(r.checkInAccuracyM)
+            : null,
+        checkOutAccuracyM:
+          r.checkOutAccuracyM !== null && r.checkOutAccuracyM !== undefined
+            ? Math.round(r.checkOutAccuracyM)
+            : null,
+        spoofFlagged: r.spoofFlagged,
+        ...combineRecordSpoofInfo(r),
+        spoofReviewStatus: r.spoofReviewStatus,
+        spoofReviewNote: r.spoofReviewNote,
         recordedBy: r.recordedBy,
         notes: r.notes || '',
       };
@@ -1438,6 +1618,18 @@ export async function getAttendanceRecap(
         checkOutLat: r.checkOutLat,
         checkOutLng: r.checkOutLng,
         checkOutDistanceM: r.checkOutDistanceM,
+        checkInAccuracyM:
+          r.checkInAccuracyM !== null && r.checkInAccuracyM !== undefined
+            ? Math.round(r.checkInAccuracyM)
+            : null,
+        checkOutAccuracyM:
+          r.checkOutAccuracyM !== null && r.checkOutAccuracyM !== undefined
+            ? Math.round(r.checkOutAccuracyM)
+            : null,
+        spoofFlagged: r.spoofFlagged,
+        ...combineRecordSpoofInfo(r),
+        spoofReviewStatus: r.spoofReviewStatus,
+        spoofReviewNote: r.spoofReviewNote,
         recordedBy: r.recordedBy,
         notes: r.notes || '',
       };
@@ -1464,6 +1656,88 @@ export async function getAttendanceRecap(
     dailyExportRows,
     schoolDatesCount: schoolDates.length,
   };
+}
+
+export async function reviewSpoofAlert(
+  database: AppDatabase,
+  input: {
+    recordId: number;
+    reviewerId: number;
+    reviewerName: string;
+    reviewerRole: UserRole;
+    decision: 'CONFIRMED_VALID' | 'CONFIRMED_SPOOF';
+    markAsAlpha?: boolean;
+    reviewNote?: string;
+  },
+) {
+  const existing = await database
+    .select()
+    .from(attendanceRecords)
+    .where(eq(attendanceRecords.id, input.recordId))
+    .get();
+
+  if (!existing) {
+    throw new ServiceError('Catatan absensi tidak ditemukan.', 404);
+  }
+
+  if (input.reviewerRole === 'GURU') {
+    const student = await database
+      .select({ classId: users.classId })
+      .from(users)
+      .where(eq(users.id, existing.userId))
+      .get();
+    const targetClassId = existing.classId ?? student?.classId ?? null;
+    if (!targetClassId) {
+      throw new ServiceError('Siswa tidak memiliki kelas terdaftar.', 403);
+    }
+    const cls = await database
+      .select({ homeroomTeacherId: classes.homeroomTeacherId })
+      .from(classes)
+      .where(eq(classes.id, targetClassId))
+      .get();
+    if (!cls || cls.homeroomTeacherId !== input.reviewerId) {
+      throw new ServiceError(
+        'Anda hanya dapat meninjau indikasi spoofing siswa di kelas binaan Anda.',
+        403,
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const trimmedNote = input.reviewNote?.trim() || null;
+
+  return database.transaction(
+    (tx) => {
+      const updated = tx
+        .update(attendanceRecords)
+        .set({
+          spoofReviewStatus: input.decision,
+          spoofReviewedById: input.reviewerId,
+          spoofReviewedAt: nowIso,
+          spoofReviewNote: trimmedNote,
+          ...(input.decision === 'CONFIRMED_SPOOF' && input.markAsAlpha
+            ? {
+                status: 'ALPHA' as AttendanceStatus,
+                lateMinutes: 0,
+                recordedBy: 'MANUAL' as const,
+                notes:
+                  trimmedNote ||
+                  `Terindikasi GPS spoofing — dikonfirmasi oleh ${input.reviewerName}`,
+              }
+            : {}),
+          updatedAt: nowIso,
+        })
+        .where(eq(attendanceRecords.id, input.recordId))
+        .returning()
+        .get();
+
+      if (!updated) {
+        throw new ServiceError('Catatan absensi tidak ditemukan.', 404);
+      }
+      return updated;
+    },
+    { behavior: 'immediate' },
+  );
 }
 
 export class ServiceError extends Error {

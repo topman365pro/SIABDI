@@ -23,6 +23,7 @@ import {
   issueLivenessChallenge,
   processAttendanceCheck,
   reviewLeaveRequest,
+  reviewSpoofAlert,
 } from '@/lib/attendance-service';
 import {
   hashPassword,
@@ -640,5 +641,180 @@ describe('end-to-end attendance & leave integration', () => {
     });
     expect(persistSpy).toHaveBeenCalledWith('2026-11-26');
     expect(okRes.record.checkInPhotoPath).toBe('attendance/2026-11-26/test.jpg');
+  });
+
+  describe('GPS spoofing detection & review workflow', () => {
+    it('records normal GPS check-in with score 0 and spoofFlagged=false', async () => {
+      const samples = [makeVector(3, 0), makeVector(3, 0.01), makeVector(3, 0.015)];
+      await enrollStudentFace(testDb, { userId: studentId, descriptors: samples });
+
+      const checkInTime = new Date('2026-11-26T00:00:00Z');
+      const baseMs = checkInTime.getTime();
+      const ch = await issueLivenessChallenge(testDb, studentId, checkInTime);
+
+      const res = await processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch.challengeId,
+        descriptor: makeVector(3, 0.004),
+        latitude: -7.554921,
+        longitude: 110.824318,
+        accuracy: 16.4,
+        livenessPassed: true,
+        now: checkInTime,
+        gpsTelemetry: {
+          apiTampered: false,
+          samples: [
+            { latitude: -7.554911, longitude: 110.824305, accuracy: 18.2, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: baseMs - 3000 },
+            { latitude: -7.554918, longitude: 110.824312, accuracy: 15.7, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: baseMs - 2000 },
+            { latitude: -7.554925, longitude: 110.824321, accuracy: 14.9, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: baseMs - 1000 },
+            { latitude: -7.554921, longitude: 110.824318, accuracy: 16.4, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: baseMs },
+          ],
+        },
+      });
+
+      expect(res.record.spoofFlagged).toBe(false);
+      expect(res.record.checkInSpoofScore).toBe(0);
+      expect(res.record.checkInSpoofSignalsJson).toBeNull();
+    });
+
+    it('flags spoofed check-in (shared exact coords / impossible speed) and supports review + onlySpoofFlagged filter', async () => {
+      const nowIso = new Date().toISOString();
+      const passHash = await hashPassword('secret123');
+
+      const [otherClass] = await testDb
+        .insert(classes)
+        .values({ name: 'X.2', gradeLevel: 'X', academicYear: '2026/2027', createdAt: nowIso })
+        .returning();
+      const [otherTeacher] = await testDb
+        .insert(users)
+        .values({
+          name: 'Guru Lain',
+          email: 'gurulain@test.sch.id',
+          identifier: 'G002',
+          passwordHash: passHash,
+          role: 'GURU',
+          classId: otherClass.id,
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning();
+      await testDb
+        .update(classes)
+        .set({ homeroomTeacherId: otherTeacher.id })
+        .where(eq(classes.id, otherClass.id));
+
+      const [student2] = await testDb
+        .insert(users)
+        .values({
+          name: 'Siswa Dua',
+          email: 'siswa2@test.sch.id',
+          identifier: '2026998',
+          passwordHash: passHash,
+          role: 'SISWA',
+          classId,
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning();
+
+      const vec1 = [makeVector(4, 0), makeVector(4, 0.01), makeVector(4, 0.015)];
+      const vec2 = [makeVector(5, 0), makeVector(5, 0.01), makeVector(5, 0.015)];
+      await enrollStudentFace(testDb, { userId: studentId, descriptors: vec1 });
+      await enrollStudentFace(testDb, { userId: student2.id, descriptors: vec2 });
+
+      const t = new Date('2026-11-26T00:00:00Z');
+      const tMs = t.getTime();
+
+      // Student 1 checks in normally at exact coord A
+      const ch1 = await issueLivenessChallenge(testDb, studentId, t);
+      const res1 = await processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch1.challengeId,
+        descriptor: makeVector(4, 0.004),
+        latitude: -7.55495,
+        longitude: 110.82435,
+        accuracy: 12.3,
+        livenessPassed: true,
+        now: t,
+      });
+      expect(res1.record.spoofFlagged).toBe(false);
+
+      // Student 2 checks in on the same day with identical coordinates + impossible speed jump
+      const ch2 = await issueLivenessChallenge(testDb, student2.id, t);
+      const res2 = await processAttendanceCheck(testDb, {
+        userId: student2.id,
+        type: 'IN',
+        challengeId: ch2.challengeId,
+        descriptor: makeVector(5, 0.004),
+        latitude: -7.55495,
+        longitude: 110.82435,
+        accuracy: 12.3,
+        livenessPassed: true,
+        now: t,
+        gpsTelemetry: {
+          apiTampered: false,
+          samples: [
+            { latitude: -7.562, longitude: 110.82435, accuracy: 12, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: tMs - 2000 },
+            { latitude: -7.55495, longitude: 110.82435, accuracy: 12.3, altitude: null, altitudeAccuracy: null, speed: null, heading: null, timestamp: tMs },
+          ],
+        },
+      });
+
+      expect(res2.record.spoofFlagged).toBe(true);
+      expect(res2.record.checkInSpoofScore).toBeGreaterThanOrEqual(40);
+      expect(res2.record.checkInSpoofSignalsJson).toContain('SHARED_EXACT_COORDS');
+      expect(res2.record.checkInSpoofSignalsJson).toContain('IMPOSSIBLE_SPEED');
+
+      // Recap daily filter onlySpoofFlagged returns only student2
+      const spoofDaily = await getAttendanceRecapPage(testDb, {
+        startDate: '2026-11-26',
+        endDate: '2026-11-26',
+        tab: 'daily',
+        onlySpoofFlagged: true,
+      });
+      expect(spoofDaily.dailyRecords).toHaveLength(1);
+      expect(spoofDaily.dailyRecords[0].userId).toBe(student2.id);
+      expect(spoofDaily.dailyRecords[0].spoofFlagged).toBe(true);
+
+      // Teacher of another class cannot review student2
+      await expect(
+        reviewSpoofAlert(testDb, {
+          recordId: res2.record.id,
+          reviewerId: otherTeacher.id,
+          reviewerName: 'Guru Lain',
+          reviewerRole: 'GURU',
+          decision: 'CONFIRMED_VALID',
+        }),
+      ).rejects.toThrow(/kelas binaan/i);
+
+      // Admin marks valid -> status stays HADIR, spoofReviewStatus becomes CONFIRMED_VALID
+      const validRec = await reviewSpoofAlert(testDb, {
+        recordId: res2.record.id,
+        reviewerId: 1,
+        reviewerName: 'Admin Utama',
+        reviewerRole: 'ADMIN',
+        decision: 'CONFIRMED_VALID',
+        reviewNote: 'Siswa terlihat di gerbang',
+      });
+      expect(validRec.spoofReviewStatus).toBe('CONFIRMED_VALID');
+      expect(validRec.status).toBe('HADIR');
+
+      // Admin confirms spoof with markAsAlpha -> status becomes ALPHA, recordedBy=MANUAL
+      const confirmedRec = await reviewSpoofAlert(testDb, {
+        recordId: res2.record.id,
+        reviewerId: 1,
+        reviewerName: 'Admin Utama',
+        reviewerRole: 'ADMIN',
+        decision: 'CONFIRMED_SPOOF',
+        markAsAlpha: true,
+      });
+      expect(confirmedRec.spoofReviewStatus).toBe('CONFIRMED_SPOOF');
+      expect(confirmedRec.status).toBe('ALPHA');
+      expect(confirmedRec.recordedBy).toBe('MANUAL');
+    });
   });
 });

@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { LEAVE_REVIEW_DECISIONS } from '@siabdi/core/types';
 import { db } from '@siabdi/db';
 import { handleApiError } from '@/lib/api-helpers';
 import { reviewLeaveRequest } from '@/lib/attendance-service';
 import { requireAuth } from '@/lib/auth';
 
 const reviewSchema = z.object({
-  decision: z.enum(['APPROVED', 'REJECTED']),
+  decision: z.enum(LEAVE_REVIEW_DECISIONS),
   reviewNote: z.string().max(400).optional(),
 });
 

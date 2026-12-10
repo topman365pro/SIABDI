@@ -16,7 +16,10 @@ import {
   resolveDaySchedule,
   parseActiveDays,
 } from '@siabdi/core/attendance-rules';
-import { getOrCreateSchoolSettings } from '@/lib/attendance-service';
+import {
+  combineRecordSpoofInfo,
+  getOrCreateSchoolSettings,
+} from '@/lib/attendance-service';
 import { requireAuth } from '@/lib/auth';
 import { naturalSortClassNames } from '@siabdi/db/student-sync';
 
@@ -95,6 +98,8 @@ export async function GET(request: Request) {
         attendanceRateToday: 0,
         pendingLeavesCount: 0,
         faceEnrolledCount: 0,
+        spoofFlaggedCount: 0,
+        spoofTotalToday: 0,
       },
       trend: trendDates.map((dateStr) => ({
         date: dateStr,
@@ -106,6 +111,7 @@ export async function GET(request: Request) {
       classBreakdown: [],
       rosterToday: [],
       recentActivity: [],
+      spoofAlerts: [],
     });
   }
 
@@ -124,6 +130,8 @@ export async function GET(request: Request) {
     classStudentCountRows,
     classPresentCountRows,
     recentActivityRows,
+    spoofCountRow,
+    spoofAlertRows,
   ] = await Promise.all([
     db
       .select({ count: sql<number>`count(*)` })
@@ -200,6 +208,12 @@ export async function GET(request: Request) {
         checkInAt: attendanceRecords.checkInAt,
         checkInDistanceM: attendanceRecords.checkInDistanceM,
         checkInPhotoPath: attendanceRecords.checkInPhotoPath,
+        spoofFlagged: attendanceRecords.spoofFlagged,
+        checkInSpoofScore: attendanceRecords.checkInSpoofScore,
+        checkInSpoofSignalsJson: attendanceRecords.checkInSpoofSignalsJson,
+        checkOutSpoofScore: attendanceRecords.checkOutSpoofScore,
+        checkOutSpoofSignalsJson: attendanceRecords.checkOutSpoofSignalsJson,
+        spoofReviewStatus: attendanceRecords.spoofReviewStatus,
       })
       .from(attendanceRecords)
       .innerJoin(users, eq(attendanceRecords.userId, users.id))
@@ -211,6 +225,43 @@ export async function GET(request: Request) {
       )
       .orderBy(desc(attendanceRecords.updatedAt))
       .limit(8),
+    db
+      .select({
+        totalFlagged: sql<number>`count(*)`,
+        unreviewedCount: sql<number>`coalesce(sum(case when ${attendanceRecords.spoofReviewStatus} = 'UNREVIEWED' then 1 else 0 end), 0)`,
+      })
+      .from(attendanceRecords)
+      .innerJoin(users, eq(attendanceRecords.userId, users.id))
+      .where(
+        and(
+          studentScopeWhere,
+          eq(attendanceRecords.date, selectedDate),
+          eq(attendanceRecords.spoofFlagged, true),
+        ),
+      )
+      .get(),
+    db
+      .select({
+        record: attendanceRecords,
+        name: users.name,
+        identifier: users.identifier,
+        classId: rosterClassId,
+      })
+      .from(attendanceRecords)
+      .innerJoin(users, eq(attendanceRecords.userId, users.id))
+      .where(
+        and(
+          studentScopeWhere,
+          eq(attendanceRecords.date, selectedDate),
+          eq(attendanceRecords.spoofFlagged, true),
+        ),
+      )
+      .orderBy(
+        sql`CASE WHEN ${attendanceRecords.spoofReviewStatus} = 'UNREVIEWED' THEN 0 ELSE 1 END`,
+        desc(sql`MAX(${attendanceRecords.checkInSpoofScore}, ${attendanceRecords.checkOutSpoofScore})`),
+        desc(attendanceRecords.updatedAt),
+      )
+      .limit(25),
   ]);
 
   const totalStudents = Number(totalStudentsRow?.count ?? 0);
@@ -276,20 +327,77 @@ export async function GET(request: Request) {
   const formatTime = (iso: string | null) =>
     iso ? getSchoolDateTime(new Date(iso), settings.timezone).timeHHMM : null;
 
-  const recentActivity = recentActivityRows.map((r) => ({
-    id: r.id,
-    userId: r.userId,
-    name: r.name,
-    identifier: r.identifier,
-    className: r.classId ? classById.get(r.classId)?.name || '-' : '-',
-    status: r.status,
-    checkInTime: formatTime(r.checkInAt),
-    distanceMeters:
-      r.checkInDistanceM !== null && r.checkInDistanceM !== undefined
-        ? Math.round(r.checkInDistanceM)
-        : null,
-    checkInPhotoPath: r.checkInPhotoPath,
-  }));
+  const recentActivity = recentActivityRows.map((r) => {
+    const spoof = combineRecordSpoofInfo(r);
+    return {
+      id: r.id,
+      userId: r.userId,
+      name: r.name,
+      identifier: r.identifier,
+      className: r.classId ? classById.get(r.classId)?.name || '-' : '-',
+      status: r.status,
+      checkInTime: formatTime(r.checkInAt),
+      distanceMeters:
+        r.checkInDistanceM !== null && r.checkInDistanceM !== undefined
+          ? Math.round(r.checkInDistanceM)
+          : null,
+      checkInPhotoPath: r.checkInPhotoPath,
+      spoofFlagged: r.spoofFlagged,
+      spoofScore: spoof.spoofScore,
+      spoofRiskLevel: spoof.spoofRiskLevel,
+      spoofReviewStatus: r.spoofReviewStatus,
+    };
+  });
+
+  const spoofAlerts = spoofAlertRows.map(({ record: r, name, identifier, classId }) => {
+    const spoof = combineRecordSpoofInfo(r);
+    const confidence =
+      r.checkInFaceDistance !== null && r.checkInFaceDistance !== undefined
+        ? Math.round(
+            Math.max(0, Math.min(100, (1 - r.checkInFaceDistance / 1.1) * 100)),
+          )
+        : null;
+
+    return {
+      recordId: r.id,
+      userId: r.userId,
+      name,
+      identifier,
+      className: r.classNameSnapshot ?? (classId ? classById.get(classId)?.name || '-' : '-'),
+      date: r.date,
+      status: r.status,
+      checkInTime: formatTime(r.checkInAt),
+      checkOutTime: formatTime(r.checkOutAt),
+      lateMinutes: r.lateMinutes,
+      distanceMeters:
+        r.checkInDistanceM !== null && r.checkInDistanceM !== undefined
+          ? Math.round(r.checkInDistanceM)
+          : null,
+      checkInAccuracyM:
+        r.checkInAccuracyM !== null && r.checkInAccuracyM !== undefined
+          ? Math.round(r.checkInAccuracyM)
+          : null,
+      checkOutAccuracyM:
+        r.checkOutAccuracyM !== null && r.checkOutAccuracyM !== undefined
+          ? Math.round(r.checkOutAccuracyM)
+          : null,
+      faceConfidencePercent: confidence,
+      checkInPhotoPath: r.checkInPhotoPath,
+      checkOutPhotoPath: r.checkOutPhotoPath,
+      checkInLat: r.checkInLat,
+      checkInLng: r.checkInLng,
+      notes: r.notes,
+      spoofFlagged: r.spoofFlagged,
+      spoofScore: spoof.spoofScore,
+      spoofRiskLevel: spoof.spoofRiskLevel,
+      spoofSignals: spoof.spoofSignals,
+      spoofReviewStatus: r.spoofReviewStatus,
+      spoofReviewNote: r.spoofReviewNote,
+    };
+  });
+
+  const spoofFlaggedCount = Number(spoofCountRow?.unreviewedCount ?? 0);
+  const spoofTotalToday = Number(spoofCountRow?.totalFlagged ?? 0);
 
   let rosterToday: Array<{
     userId: number;
@@ -309,6 +417,12 @@ export async function GET(request: Request) {
     checkOutPhotoPath: string | null;
     checkInLat: number | null;
     checkInLng: number | null;
+    checkInAccuracyM: number | null;
+    spoofFlagged: boolean;
+    spoofScore: number;
+    spoofSignals: ReturnType<typeof combineRecordSpoofInfo>['spoofSignals'];
+    spoofReviewStatus: string | null;
+    spoofReviewNote: string | null;
     recordedBy: string | null;
     notes: string | null;
   }> = [];
@@ -355,6 +469,7 @@ export async function GET(request: Request) {
 
       rosterToday = scopedStudents.map((s) => {
         const rec = todayRecordByUser.get(s.id);
+        const spoof = rec ? combineRecordSpoofInfo(rec) : null;
         const confidence =
           rec?.checkInFaceDistance !== null &&
           rec?.checkInFaceDistance !== undefined
@@ -388,6 +503,15 @@ export async function GET(request: Request) {
           checkOutPhotoPath: rec?.checkOutPhotoPath ?? null,
           checkInLat: rec?.checkInLat ?? null,
           checkInLng: rec?.checkInLng ?? null,
+          checkInAccuracyM:
+            rec?.checkInAccuracyM !== null && rec?.checkInAccuracyM !== undefined
+              ? Math.round(rec.checkInAccuracyM)
+              : null,
+          spoofFlagged: rec?.spoofFlagged ?? false,
+          spoofScore: spoof?.spoofScore ?? 0,
+          spoofSignals: spoof?.spoofSignals ?? [],
+          spoofReviewStatus: rec?.spoofReviewStatus ?? null,
+          spoofReviewNote: rec?.spoofReviewNote ?? null,
           recordedBy: rec?.recordedBy ?? null,
           notes: rec?.notes ?? null,
         };
@@ -423,10 +547,13 @@ export async function GET(request: Request) {
       attendanceRateToday,
       pendingLeavesCount,
       faceEnrolledCount,
+      spoofFlaggedCount,
+      spoofTotalToday,
     },
     trend,
     classBreakdown,
     rosterToday,
     recentActivity,
+    spoofAlerts,
   });
 }
