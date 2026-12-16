@@ -36,6 +36,7 @@ export function FaceAttendanceCamera({
   userId,
   mode,
   gpsReady,
+  bypassGeofence = false,
   latitude,
   longitude,
   accuracy,
@@ -46,6 +47,7 @@ export function FaceAttendanceCamera({
   userId: number;
   mode: 'IN' | 'OUT';
   gpsReady: boolean;
+  bypassGeofence?: boolean;
   latitude: number | null;
   longitude: number | null;
   accuracy: number | null;
@@ -61,6 +63,7 @@ export function FaceAttendanceCamera({
   const sessionRef = useRef(0);
   const latestPropsRef = useRef({
     gpsReady,
+    bypassGeofence,
     latitude,
     longitude,
     accuracy,
@@ -71,6 +74,7 @@ export function FaceAttendanceCamera({
   });
   latestPropsRef.current = {
     gpsReady,
+    bypassGeofence,
     latitude,
     longitude,
     accuracy,
@@ -185,6 +189,7 @@ export function FaceAttendanceCamera({
     async (descriptor: number[]) => {
       const {
         gpsReady: curGpsReady,
+        bypassGeofence: curBypassGeofence,
         latitude: curLat,
         longitude: curLng,
         accuracy: curAcc,
@@ -193,7 +198,7 @@ export function FaceAttendanceCamera({
       } = latestPropsRef.current;
 
       if (submittedRef.current || !challenge || !videoRef.current) return;
-      if (!curGpsReady || curLat === null || curLng === null) {
+      if (!curBypassGeofence && (!curGpsReady || curLat === null || curLng === null)) {
         setSubmitError('Lokasi GPS belum siap atau berada di luar radius sekolah.');
         return;
       }
@@ -293,7 +298,7 @@ export function FaceAttendanceCamera({
             );
             setLiveness(state);
 
-            if (state.passed && latestPropsRef.current.gpsReady) {
+            if (state.passed && (latestPropsRef.current.bypassGeofence || latestPropsRef.current.gpsReady)) {
               active = false;
               setExtracting(true);
               let extracted = await extractFaceDescriptor(videoRef.current);
@@ -358,7 +363,7 @@ export function FaceAttendanceCamera({
             />
             {!modelReady
               ? 'Menyiapkan pengenal wajah...'
-              : liveness?.passed && !gpsReady
+              : liveness?.passed && !bypassGeofence && !gpsReady
                 ? 'Verifikasi berhasil! Menunggu GPS masuk area sekolah...'
                 : liveness?.instruction || 'Posisikan wajah di tengah kamera'}
           </span>
@@ -460,11 +465,18 @@ export function FaceAttendanceCamera({
         </div>
       </div>
 
-      {!gpsReady && (
+      {!bypassGeofence && !gpsReady && (
         <div className="rounded-[10px] border border-[#eadbb8] bg-[#faf7ec] px-4 py-3 text-sm text-[#7a4f13]">
           {liveness?.passed
             ? 'Verifikasi wajah sudah selesai. Menunggu sinyal GPS berada di dalam radius sekolah untuk mengirim absen...'
             : 'Menunggu sinyal GPS valid di dalam radius sekolah sebelum absen dikirim...'}
+        </div>
+      )}
+
+      {bypassGeofence && (
+        <div className="rounded-[10px] border border-[#d6cbed] bg-[#f7f4fc] px-4 py-3 text-xs font-medium text-[#4c2e85]">
+          Mode Tugas Luar aktif: verifikasi wajah bebas batas lokasi GPS, tanpa
+          keterlambatan, dan cukup absen masuk 1x.
         </div>
       )}
 

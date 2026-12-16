@@ -3,8 +3,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  Briefcase,
   CheckCircle2,
   Compass,
+  ExternalLink,
   MapPin,
   RefreshCw,
   ScanFace,
@@ -89,7 +91,11 @@ export default function SiswaAbsenPage() {
   const successResult = submitted ?? queue.result;
   const attendance = successResult ?? session;
   const todayRecord = attendance?.todayRecord;
-  const mode = selectedMode ?? (todayRecord?.checkInTime && !todayRecord.checkOutTime ? 'OUT' : 'IN');
+  const activeDuty = attendance?.activeExternalDuty ?? me?.activeExternalDuty ?? null;
+  const isExternalDuty = Boolean(activeDuty);
+  const mode = isExternalDuty
+    ? 'IN'
+    : (selectedMode ?? (todayRecord?.checkInTime && !todayRecord.checkOutTime ? 'OUT' : 'IN'));
 
   const refreshGps = useCallback(() => {
     if (!('geolocation' in navigator)) {
@@ -177,10 +183,11 @@ export default function SiswaAbsenPage() {
     distanceMeters !== null && distanceMeters <= me.school.radiusMeters;
 
   const todayStatus = attendance?.todayStatus ?? me.todayStatus;
-  const attendanceClosed = attendance && (!todayStatus.isOpen || todayStatus.isManuallyLocked);
-  const alreadyComplete = Boolean(
-    todayRecord?.checkInTime && todayRecord?.checkOutTime,
-  );
+  const attendanceClosed =
+    !isExternalDuty && attendance && (!todayStatus.isOpen || todayStatus.isManuallyLocked);
+  const alreadyComplete = isExternalDuty
+    ? Boolean(todayRecord?.checkInTime)
+    : Boolean(todayRecord?.checkInTime && todayRecord?.checkOutTime);
   const onLeaveToday =
     todayRecord?.status === 'SAKIT' || todayRecord?.status === 'IZIN';
 
@@ -195,40 +202,85 @@ export default function SiswaAbsenPage() {
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-[0.11em] text-[#586b60]">
-              VERIFIKASI BIOMETRIK & GEOFENCE
+              {isExternalDuty ? 'ABSENSI 1X TUGAS LUAR · BEBAS GEOFENCE' : 'VERIFIKASI BIOMETRIK & GEOFENCE'}
             </div>
             <h1 className="mt-1 font-display text-2xl font-extrabold tracking-[-0.04em] text-[#15372b]">
-              Absensi {mode === 'IN' ? 'Masuk' : 'Pulang'} Sekolah
+              {isExternalDuty
+                ? 'Absen Masuk Tugas Luar'
+                : `Absensi ${mode === 'IN' ? 'Masuk' : 'Pulang'} Sekolah`}
             </h1>
           </div>
 
-          <div className="inline-flex rounded-[9px] border border-[#dfe7e1] bg-white p-1">
-            <button
-              type="button"
-              onClick={() => setMode('IN')}
-              className={`rounded-[7px] px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                mode === 'IN'
-                  ? 'bg-[#154d42] text-white'
-                  : 'text-[#586b60] hover:text-[#15372b]'
-              }`}
-            >
-              Absen Masuk
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('OUT')}
-              className={`rounded-[7px] px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
-                mode === 'OUT'
-                  ? 'bg-[#154d42] text-white'
-                  : 'text-[#586b60] hover:text-[#15372b]'
-              }`}
-            >
-              Absen Pulang
-            </button>
-          </div>
+          {!isExternalDuty && (
+            <div className="inline-flex rounded-[9px] border border-[#dfe7e1] bg-white p-1">
+              <button
+                type="button"
+                onClick={() => setMode('IN')}
+                className={`rounded-[7px] px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  mode === 'IN'
+                    ? 'bg-[#154d42] text-white'
+                    : 'text-[#586b60] hover:text-[#15372b]'
+                }`}
+              >
+                Absen Masuk
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('OUT')}
+                className={`rounded-[7px] px-3.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  mode === 'OUT'
+                    ? 'bg-[#154d42] text-white'
+                    : 'text-[#586b60] hover:text-[#15372b]'
+                }`}
+              >
+                Absen Pulang
+              </button>
+            </div>
+          )}
         </div>
 
-        <SchoolDayBanner status={todayStatus} year={me.activeAcademicYear?.name} />
+        {activeDuty && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#d6cbed] bg-[#f7f4fc] px-4 py-3.5 text-xs text-[#4c2e85]">
+            <div className="flex items-start gap-2.5">
+              <Briefcase className="h-4 w-4 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold text-sm text-[#15372b]">
+                  Tugas Luar Aktif: {activeDuty.title}
+                </div>
+                <div className="mt-0.5 text-[#586b60]">
+                  {activeDuty.startDate === activeDuty.endDate
+                    ? activeDuty.startDate
+                    : `${activeDuty.startDate} s.d. ${activeDuty.endDate}`}
+                  {activeDuty.location ? ` · ${activeDuty.location}` : ''} · Cukup absen masuk
+                  1x tanpa absen pulang, keterlambatan, atau geofence.
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {activeDuty.documentPath && (
+                <a
+                  href={`/api/uploads/${activeDuty.documentPath}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-[7px] border border-[#d6cbed] bg-white px-3 py-1.5 font-bold text-[#4c2e85] hover:bg-[#efeaf9]"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Surat Tugas
+                </a>
+              )}
+              <Link
+                href="/siswa/tugas-luar"
+                className="inline-flex items-center gap-1 rounded-[7px] border border-[#dce4de] bg-white px-3 py-1.5 font-semibold text-[#15372b] hover:bg-[#f0f5ed]"
+              >
+                Panel Tugas Luar
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {!isExternalDuty && (
+          <SchoolDayBanner status={todayStatus} year={me.activeAcademicYear?.name} />
+        )}
         {queue.message && (
           <div role="status" className="rounded-[10px] border border-[#eadbb8] bg-[#faf7ec] px-4 py-3 text-sm text-[#735018]">
             {queue.message}
@@ -264,7 +316,9 @@ export default function SiswaAbsenPage() {
                 Absen {successResult.type === 'IN' ? 'Masuk' : 'Pulang'} Berhasil!
               </h2>
               <p className="mt-1 text-sm text-[#586b60]">
-                Kehadiran Anda telah diverifikasi wajah & lokasi di server.
+                {successResult.status === 'TUGAS_LUAR'
+                  ? 'Absen masuk Tugas Luar berhasil tercatat (1x tanpa perlu absen pulang).'
+                  : 'Kehadiran Anda telah diverifikasi wajah & lokasi di server.'}
               </p>
             </div>
             <div className="mx-auto grid max-w-md grid-cols-3 gap-3 text-xs">
@@ -277,7 +331,11 @@ export default function SiswaAbsenPage() {
               <div className="rounded-[10px] bg-[#f6f8f7] p-3">
                 <div className="text-[#586b60]">Jarak Sekolah</div>
                 <div className="mt-1 font-display text-base font-bold text-[#15372b] tabular-nums">
-                  {successResult.distanceMeters} m
+                  {successResult.status === 'TUGAS_LUAR'
+                    ? 'Bebas Geofence'
+                    : successResult.distanceMeters !== null
+                      ? `${successResult.distanceMeters} m`
+                      : '-'}
                 </div>
               </div>
               <div className="rounded-[10px] bg-[#f6f8f7] p-3">
@@ -302,11 +360,14 @@ export default function SiswaAbsenPage() {
             <h2 className="font-display text-lg font-bold text-[#15372b]">
               {onLeaveToday
                 ? `Anda tercatat ${todayRecord?.status} hari ini`
-                : 'Absensi Masuk dan Pulang Hari Ini Sudah Selesai'}
+                : isExternalDuty
+                  ? 'Absen Masuk Tugas Luar Hari Ini Sudah Selesai'
+                  : 'Absensi Masuk dan Pulang Hari Ini Sudah Selesai'}
             </h2>
             <p className="text-sm text-[#586b60]">
-              Masuk: {todayRecord?.checkInTime || '-'} · Pulang:{' '}
-              {todayRecord?.checkOutTime || '-'}
+              {isExternalDuty
+                ? `Masuk tercatat pukul ${todayRecord?.checkInTime || '-'} · Tidak perlu absen pulang.`
+                : `Masuk: ${todayRecord?.checkInTime || '-'} · Pulang: ${todayRecord?.checkOutTime || '-'}`}
             </p>
           </div>
         ) : (
@@ -316,7 +377,8 @@ export default function SiswaAbsenPage() {
               <FaceAttendanceCamera
                 userId={me.user.id}
                 mode={mode}
-                gpsReady={insideGeofence}
+                gpsReady={isExternalDuty || insideGeofence}
+                bypassGeofence={isExternalDuty}
                 latitude={gps.lat}
                 longitude={gps.lng}
                 accuracy={gps.accuracy}
@@ -332,7 +394,7 @@ export default function SiswaAbsenPage() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 font-display text-sm font-bold text-[#15372b]">
                     <MapPin className="h-4 w-4 text-[#245b43]" />
-                    Status Radius Lokasi
+                    {isExternalDuty ? 'Status Lokasi (Bebas Geofence)' : 'Status Radius Lokasi'}
                   </div>
                   <button
                     type="button"
@@ -344,7 +406,17 @@ export default function SiswaAbsenPage() {
                   </button>
                 </div>
 
-                {gps.error ? (
+                {isExternalDuty ? (
+                  <div className="rounded-[10px] border border-[#d6cbed] bg-[#f7f4fc] p-3 text-xs text-[#4c2e85]">
+                    <div className="font-bold text-sm">
+                      Mode Tugas Luar · Geofence Dinonaktifkan
+                    </div>
+                    <div className="mt-1 tabular-nums">
+                      Anda dapat melakukan absen masuk 1x dari lokasi kegiatan mana pun
+                      {distanceMeters !== null ? ` (jarak ke sekolah ±${distanceMeters} m)` : ''}.
+                    </div>
+                  </div>
+                ) : gps.error ? (
                   <div className="rounded-[8px] border border-[#ebc6c2] bg-[#f9ebe8] p-3 text-xs font-medium text-[#8b352c]">
                     {gps.error}
                   </div>

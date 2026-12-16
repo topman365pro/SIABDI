@@ -8,6 +8,7 @@ export interface RecapExportRow {
   className: string;
   hadir: number;
   terlambat: number;
+  tugasLuar: number;
   sakit: number;
   izin: number;
   alpha: number;
@@ -22,6 +23,7 @@ export interface ClassSummaryExportRow {
   studentCount: number;
   hadir: number;
   terlambat: number;
+  tugasLuar: number;
   sakit: number;
   izin: number;
   alpha: number;
@@ -86,6 +88,7 @@ function summarizeClassGroup(
 ): Omit<ClassSummaryExportRow, 'classId' | 'gradeLevel'> {
   let hadir = 0;
   let terlambat = 0;
+  let tugasLuar = 0;
   let sakit = 0;
   let izin = 0;
   let alpha = 0;
@@ -94,6 +97,7 @@ function summarizeClassGroup(
   for (const r of rows) {
     hadir += r.hadir;
     terlambat += r.terlambat;
+    tugasLuar += r.tugasLuar;
     sakit += r.sakit;
     izin += r.izin;
     alpha += r.alpha;
@@ -102,7 +106,7 @@ function summarizeClassGroup(
 
   const attendanceRatePercent =
     totalStudentDays > 0
-      ? Math.round(((hadir + terlambat) / totalStudentDays) * 100)
+      ? Math.round(((hadir + terlambat + tugasLuar) / totalStudentDays) * 100)
       : 0;
 
   return {
@@ -110,6 +114,7 @@ function summarizeClassGroup(
     studentCount: rows.length,
     hadir,
     terlambat,
+    tugasLuar,
     sakit,
     izin,
     alpha,
@@ -155,6 +160,7 @@ const STUDENT_RECAP_HEADERS = [
   'Kelas',
   'Hadir',
   'Terlambat',
+  'Tugas Luar',
   'Sakit',
   'Izin',
   'Alpha',
@@ -193,6 +199,7 @@ function buildCsvLines(
         'Jumlah Siswa',
         'Hadir',
         'Terlambat',
+        'Tugas Luar',
         'Sakit',
         'Izin',
         'Alpha',
@@ -207,6 +214,7 @@ function buildCsvLines(
       studentCount: 0,
       hadir: 0,
       terlambat: 0,
+      tugasLuar: 0,
       sakit: 0,
       izin: 0,
       alpha: 0,
@@ -218,6 +226,7 @@ function buildCsvLines(
       schoolTotals.studentCount += s.studentCount;
       schoolTotals.hadir += s.hadir;
       schoolTotals.terlambat += s.terlambat;
+      schoolTotals.tugasLuar += s.tugasLuar;
       schoolTotals.sakit += s.sakit;
       schoolTotals.izin += s.izin;
       schoolTotals.alpha += s.alpha;
@@ -228,6 +237,7 @@ function buildCsvLines(
           s.studentCount,
           s.hadir,
           s.terlambat,
+          s.tugasLuar,
           s.sakit,
           s.izin,
           s.alpha,
@@ -242,7 +252,7 @@ function buildCsvLines(
     const totalRate =
       schoolTotals.totalStudentDays > 0
         ? Math.round(
-            ((schoolTotals.hadir + schoolTotals.terlambat) /
+            ((schoolTotals.hadir + schoolTotals.terlambat + schoolTotals.tugasLuar) /
               schoolTotals.totalStudentDays) *
               100,
           )
@@ -253,6 +263,7 @@ function buildCsvLines(
         schoolTotals.studentCount,
         schoolTotals.hadir,
         schoolTotals.terlambat,
+        schoolTotals.tugasLuar,
         schoolTotals.sakit,
         schoolTotals.izin,
         schoolTotals.alpha,
@@ -276,6 +287,7 @@ function buildCsvLines(
             r.className,
             r.hadir,
             r.terlambat,
+            r.tugasLuar,
             r.sakit,
             r.izin,
             r.alpha,
@@ -293,6 +305,7 @@ function buildCsvLines(
           g.className,
           s.hadir,
           s.terlambat,
+          s.tugasLuar,
           s.sakit,
           s.izin,
           s.alpha,
@@ -316,6 +329,7 @@ function buildCsvLines(
           r.className,
           r.hadir,
           r.terlambat,
+          r.tugasLuar,
           r.sakit,
           r.izin,
           r.alpha,
@@ -412,13 +426,14 @@ export async function generateAttendanceExcel(
       { width: 14 },
       { width: 10 },
       { width: 12 },
+      { width: 12 },
       { width: 10 },
       { width: 10 },
       { width: 10 },
       { width: 18 },
       { width: 15 },
     ];
-    summarySheet.mergeCells('A1:I1');
+    summarySheet.mergeCells('A1:J1');
     summarySheet.getCell('A1').value = `${meta.schoolName} — Ringkasan Per Kelas (${meta.startDate} s.d. ${meta.endDate})`;
     summarySheet.getCell('A1').font = { bold: true, size: 12, color: { argb: 'FF15372B' } };
     summarySheet.addRow([]);
@@ -428,6 +443,7 @@ export async function generateAttendanceExcel(
       'Jumlah Siswa',
       'Hadir',
       'Terlambat',
+      'Tugas Luar',
       'Sakit',
       'Izin',
       'Alpha',
@@ -440,6 +456,7 @@ export async function generateAttendanceExcel(
       studentCount: 0,
       hadir: 0,
       terlambat: 0,
+      tugasLuar: 0,
       sakit: 0,
       izin: 0,
       alpha: 0,
@@ -451,6 +468,7 @@ export async function generateAttendanceExcel(
       totals.studentCount += s.studentCount;
       totals.hadir += s.hadir;
       totals.terlambat += s.terlambat;
+      totals.tugasLuar += s.tugasLuar;
       totals.sakit += s.sakit;
       totals.izin += s.izin;
       totals.alpha += s.alpha;
@@ -460,6 +478,7 @@ export async function generateAttendanceExcel(
         s.studentCount,
         s.hadir,
         s.terlambat,
+        s.tugasLuar,
         s.sakit,
         s.izin,
         s.alpha,
@@ -471,7 +490,7 @@ export async function generateAttendanceExcel(
     const totalRate =
       totals.totalStudentDays > 0
         ? Math.round(
-            ((totals.hadir + totals.terlambat) / totals.totalStudentDays) * 100,
+            ((totals.hadir + totals.terlambat + totals.tugasLuar) / totals.totalStudentDays) * 100,
           )
         : 0;
     const totalRow = summarySheet.addRow([
@@ -479,6 +498,7 @@ export async function generateAttendanceExcel(
       totals.studentCount,
       totals.hadir,
       totals.terlambat,
+      totals.tugasLuar,
       totals.sakit,
       totals.izin,
       totals.alpha,
@@ -504,13 +524,14 @@ export async function generateAttendanceExcel(
       { width: 12 },
       { width: 10 },
       { width: 12 },
+      { width: 12 },
       { width: 10 },
       { width: 10 },
       { width: 10 },
       { width: 12 },
       { width: 15 },
     ];
-    sheet.mergeCells('A1:J1');
+    sheet.mergeCells('A1:K1');
     const classBanner = g.className ? `Kelas ${g.className}` : meta.classLabel;
     sheet.getCell('A1').value = `${meta.schoolName} — Rekap Kehadiran (${meta.startDate} s.d. ${meta.endDate}) · ${classBanner}`;
     sheet.getCell('A1').font = { bold: true, size: 12, color: { argb: 'FF15372B' } };
@@ -522,6 +543,7 @@ export async function generateAttendanceExcel(
       'Kelas',
       'Hadir',
       'Terlambat',
+      'Tugas Luar',
       'Sakit',
       'Izin',
       'Alpha',
@@ -537,6 +559,7 @@ export async function generateAttendanceExcel(
         r.className,
         r.hadir,
         r.terlambat,
+        r.tugasLuar,
         r.sakit,
         r.izin,
         r.alpha,
@@ -553,6 +576,7 @@ export async function generateAttendanceExcel(
         g.className,
         s.hadir,
         s.terlambat,
+        s.tugasLuar,
         s.sakit,
         s.izin,
         s.alpha,
@@ -671,7 +695,7 @@ export function createAttendanceExcelStream(
         const summarySheet = workbook.addWorksheet(
           sanitizeExcelSheetName('Ringkasan Per Kelas', usedSheetNames),
         );
-        const summaryWidths = [14, 14, 10, 12, 10, 10, 10, 18, 15];
+        const summaryWidths = [14, 14, 10, 12, 12, 10, 10, 10, 18, 15];
         summaryWidths.forEach((w, idx) => {
           summarySheet.getColumn(idx + 1).width = w;
         });
@@ -684,7 +708,7 @@ export function createAttendanceExcelStream(
           size: 12,
           color: { argb: 'FF15372B' },
         };
-        summarySheet.mergeCells('A1:I1');
+        summarySheet.mergeCells('A1:J1');
         titleRow.commit();
         summarySheet.addRow([]).commit();
 
@@ -693,6 +717,7 @@ export function createAttendanceExcelStream(
           'Jumlah Siswa',
           'Hadir',
           'Terlambat',
+          'Tugas Luar',
           'Sakit',
           'Izin',
           'Alpha',
@@ -706,6 +731,7 @@ export function createAttendanceExcelStream(
           studentCount: 0,
           hadir: 0,
           terlambat: 0,
+          tugasLuar: 0,
           sakit: 0,
           izin: 0,
           alpha: 0,
@@ -717,6 +743,7 @@ export function createAttendanceExcelStream(
           totals.studentCount += s.studentCount;
           totals.hadir += s.hadir;
           totals.terlambat += s.terlambat;
+          totals.tugasLuar += s.tugasLuar;
           totals.sakit += s.sakit;
           totals.izin += s.izin;
           totals.alpha += s.alpha;
@@ -727,6 +754,7 @@ export function createAttendanceExcelStream(
               s.studentCount,
               s.hadir,
               s.terlambat,
+              s.tugasLuar,
               s.sakit,
               s.izin,
               s.alpha,
@@ -739,7 +767,7 @@ export function createAttendanceExcelStream(
         const totalRate =
           totals.totalStudentDays > 0
             ? Math.round(
-                ((totals.hadir + totals.terlambat) / totals.totalStudentDays) *
+                ((totals.hadir + totals.terlambat + totals.tugasLuar) / totals.totalStudentDays) *
                   100,
               )
             : 0;
@@ -748,6 +776,7 @@ export function createAttendanceExcelStream(
           totals.studentCount,
           totals.hadir,
           totals.terlambat,
+          totals.tugasLuar,
           totals.sakit,
           totals.izin,
           totals.alpha,
@@ -763,7 +792,7 @@ export function createAttendanceExcelStream(
         groups.length > 0
           ? groups
           : [{ className: '', rows: [] as RecapExportRow[] }];
-      const recapWidths = [14, 28, 12, 10, 12, 10, 10, 10, 12, 15];
+      const recapWidths = [14, 28, 12, 10, 12, 12, 10, 10, 10, 12, 15];
 
       for (const g of classGroupsToRender) {
         const sheetTitle = g.className
@@ -783,7 +812,7 @@ export function createAttendanceExcelStream(
           size: 12,
           color: { argb: 'FF15372B' },
         };
-        sheet.mergeCells('A1:J1');
+        sheet.mergeCells('A1:K1');
         titleRow.commit();
         sheet.addRow([]).commit();
 
@@ -793,6 +822,7 @@ export function createAttendanceExcelStream(
           'Kelas',
           'Hadir',
           'Terlambat',
+          'Tugas Luar',
           'Sakit',
           'Izin',
           'Alpha',
@@ -810,6 +840,7 @@ export function createAttendanceExcelStream(
               r.className,
               r.hadir,
               r.terlambat,
+              r.tugasLuar,
               r.sakit,
               r.izin,
               r.alpha,
@@ -827,6 +858,7 @@ export function createAttendanceExcelStream(
             g.className,
             s.hadir,
             s.terlambat,
+            s.tugasLuar,
             s.sakit,
             s.izin,
             s.alpha,

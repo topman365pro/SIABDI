@@ -45,7 +45,7 @@ import {
   validateEnrollmentConsistency,
   verifyFaceMatch,
 } from '@siabdi/core/face-math';
-import { validateGeofence } from '@siabdi/core/geo';
+import { calculateDistanceMeters, validateGeofence } from '@siabdi/core/geo';
 import {
   evaluateGpsSpoof,
   getSpoofRiskLevel,
@@ -58,12 +58,16 @@ import { naturalSortClassNames } from '@siabdi/db/student-sync';
 import type { LeaveReviewDecision } from '@siabdi/core/types';
 import { ATTENDANCE_RETRY_MS, type AttendanceSessionInfo } from '@siabdi/core/attendance-session';
 import { getAttendanceSnapshot, getEnrollmentRoster, readSchoolCalendar } from '@siabdi/db/calendar';
+import { findActiveExternalDuty } from '@/lib/external-duty-service';
+import { ServiceError } from '@/lib/service-error';
 import { deleteUploadFile } from '@/lib/uploads';
 import type {
   ClassSummaryExportRow,
   DailyExportRow,
   RecapExportRow,
 } from '@/lib/export';
+
+export { ServiceError };
 
 const SETTINGS_CACHE_TTL_MS = 30_000;
 const settingsCache = globalThis as typeof globalThis & {
@@ -221,6 +225,7 @@ function readAttendanceRecord(database: AppDatabase, userId: number, dateKey: st
 function attendanceSession(
   database: AppDatabase,
   settings: SchoolSettings,
+  userId: number,
   dateKey: string,
   record: ReturnType<typeof readAttendanceRecord>,
 ): AttendanceSessionInfo {
@@ -229,6 +234,7 @@ function attendanceSession(
 
   return {
     todayStatus: resolveDaySchedule(dateKey, settings, readSchoolCalendar(database).events),
+    activeExternalDuty: findActiveExternalDuty(database, userId, dateKey),
     todayRecord: record ? {
       status: record.status,
       checkInTime: formatTime(record.checkInAt),
@@ -296,7 +302,7 @@ export async function issueLivenessChallenge(
     requiredTurn: challenge.requiredTurn,
     requiredBlinks: challenge.requiredBlinks,
     expiresAt: challenge.expiresAt,
-    ...attendanceSession(database, settings, dateKey, record),
+    ...attendanceSession(database, settings, userId, dateKey, record),
   };
 }
 
@@ -359,8 +365,8 @@ export async function processAttendanceCheck(
     type: 'IN' | 'OUT';
     challengeId: string;
     descriptor: unknown;
-    latitude: number;
-    longitude: number;
+    latitude: number | null;
+    longitude: number | null;
     accuracy?: number | null;
     livenessPassed: boolean;
     gpsTelemetry?: GpsClientTelemetry | null;
@@ -402,7 +408,7 @@ export async function processAttendanceCheck(
 
   function submissionResult(
     record: NonNullable<ReturnType<typeof readAttendanceRecord>>,
-    distanceMeters: number,
+    distanceMeters: number | null,
     faceDistance: number,
     confidencePercent: number,
     alreadyRecorded = false,
@@ -414,7 +420,7 @@ export async function processAttendanceCheck(
       confidencePercent,
       faceDistance,
       alreadyRecorded,
-      ...attendanceSession(database, settings, record.date, record),
+      ...attendanceSession(database, settings, input.userId, record.date, record),
     };
   }
 
@@ -428,7 +434,7 @@ export async function processAttendanceCheck(
     if (recordedAt !== used.usedAt) return;
     const distance = isCheckIn ? record.checkInDistanceM : record.checkOutDistanceM;
     const faceDistance = isCheckIn ? record.checkInFaceDistance : record.checkOutFaceDistance;
-    if (distance === null || faceDistance === null) return;
+    if ((distance === null && record.status !== 'TUGAS_LUAR') || faceDistance === null) return;
     requireActiveAttendanceStudent(database, input.userId);
     const confidence = Math.round(Math.max(0, Math.min(100, (1 - faceDistance / 1.1) * 100)));
     return submissionResult(record, distance, faceDistance, confidence, true);
@@ -442,10 +448,14 @@ export async function processAttendanceCheck(
       409,
     );
   }
+
+  const activeDuty = findActiveExternalDuty(database, input.userId, dt.dateKey);
   const calendarEvents = readSchoolCalendar(database).events;
-  const schedule = resolveDaySchedule(dt.dateKey, settings, calendarEvents);
-  if (schedule.isManuallyLocked) throw new ServiceError('Absensi sedang dikunci oleh administrator.', 400);
-  if (!schedule.isOpen) throw new ServiceError(`Absensi ditutup · ${schedule.title}`, 400);
+  if (!activeDuty) {
+    const schedule = resolveDaySchedule(dt.dateKey, settings, calendarEvents);
+    if (schedule.isManuallyLocked) throw new ServiceError('Absensi sedang dikunci oleh administrator.', 400);
+    if (!schedule.isOpen) throw new ServiceError(`Absensi ditutup · ${schedule.title}`, 400);
+  }
 
   if (!challenge) {
     throw new ServiceError('Token verifikasi liveness tidak ditemukan.', 400);
@@ -457,23 +467,48 @@ export async function processAttendanceCheck(
     );
   }
 
-  // 2. Validate GPS geofence server-side
-  const geoResult = validateGeofence({
-    latitude: input.latitude,
-    longitude: input.longitude,
-    accuracy: input.accuracy,
-    schoolLat: settings.latitude,
-    schoolLng: settings.longitude,
-    radiusMeters: settings.radiusMeters,
-    maxGpsAccuracyMeters: settings.maxGpsAccuracyMeters,
-  });
-
-  if (!geoResult.allowed) {
+  if (activeDuty && input.type === 'OUT') {
     throw new ServiceError(
-      geoResult.reason || 'Lokasi berada di luar radius sekolah.',
+      'Siswa dengan status Tugas Luar cukup absen masuk 1x tanpa absen pulang.',
       400,
-      { distanceMeters: geoResult.distanceMeters },
     );
+  }
+
+  // 2. Validate GPS geofence server-side (bypassed when student is on Tugas Luar)
+  let distanceMeters: number | null = null;
+  if (activeDuty) {
+    if (input.latitude !== null && input.longitude !== null) {
+      distanceMeters = Math.round(
+        calculateDistanceMeters(
+          input.latitude,
+          input.longitude,
+          settings.latitude,
+          settings.longitude,
+        ),
+      );
+    }
+  } else {
+    if (input.latitude === null || input.longitude === null) {
+      throw new ServiceError('Koordinat lokasi GPS tidak tersedia.', 400);
+    }
+    const geoResult = validateGeofence({
+      latitude: input.latitude,
+      longitude: input.longitude,
+      accuracy: input.accuracy,
+      schoolLat: settings.latitude,
+      schoolLng: settings.longitude,
+      radiusMeters: settings.radiusMeters,
+      maxGpsAccuracyMeters: settings.maxGpsAccuracyMeters,
+    });
+
+    if (!geoResult.allowed) {
+      throw new ServiceError(
+        geoResult.reason || 'Lokasi berada di luar radius sekolah.',
+        400,
+        { distanceMeters: geoResult.distanceMeters },
+      );
+    }
+    distanceMeters = geoResult.distanceMeters;
   }
 
   // 3. Validate face match server-side
@@ -524,16 +559,25 @@ export async function processAttendanceCheck(
         );
       }
       if (preExistingRecord.checkInAt) {
-        throw new ServiceError('Anda sudah melakukan absen masuk hari ini.', 409);
+        throw new ServiceError(
+          activeDuty
+            ? 'Anda sudah melakukan absen masuk Tugas Luar hari ini.'
+            : 'Anda sudah melakukan absen masuk hari ini.',
+          409,
+        );
       }
     }
 
-    evalIn = evaluateCheckIn(now, settings, calendarEvents);
+    evalIn = evaluateCheckIn(now, settings, calendarEvents, {
+      isExternalDuty: Boolean(activeDuty),
+    });
     if (!evalIn.allowed) {
       throw new ServiceError(evalIn.reason || 'Absen masuk belum dibuka.', 400);
     }
   } else {
-    const evalOut = evaluateCheckOut(now, settings, preExistingRecord, calendarEvents);
+    const evalOut = evaluateCheckOut(now, settings, preExistingRecord, calendarEvents, {
+      isExternalDuty: Boolean(activeDuty),
+    });
     if (!evalOut.allowed || !preExistingRecord) {
       throw new ServiceError(
         evalOut.reason || 'Absen pulang tidak dapat diproses.',
@@ -549,91 +593,98 @@ export async function processAttendanceCheck(
     finalPhotoPath = persistedPhotoPath;
   }
 
-  // 5. Evaluate GPS spoofing heuristics (non-blocking flag & risk scoring)
-  const cutoffDateKey = subtractDaysFromDateKey(dt.dateKey, 14);
-  const [priorUserRows, otherUsersTodayRows] = await Promise.all([
-    database
-      .select({
-        date: attendanceRecords.date,
-        checkInLat: attendanceRecords.checkInLat,
-        checkInLng: attendanceRecords.checkInLng,
-        checkOutLat: attendanceRecords.checkOutLat,
-        checkOutLng: attendanceRecords.checkOutLng,
-      })
-      .from(attendanceRecords)
-      .where(
-        and(
-          eq(attendanceRecords.userId, input.userId),
-          eq(attendanceRecords.recordedBy, 'SELF'),
-          gte(attendanceRecords.date, cutoffDateKey),
-          ne(attendanceRecords.date, dt.dateKey),
+  // 5. Evaluate GPS spoofing heuristics (skipped when on Tugas Luar)
+  let spoofEval: { score: number; flagged: boolean; signals: SpoofSignal[] } = {
+    score: 0,
+    flagged: false,
+    signals: [],
+  };
+  if (!activeDuty && input.latitude !== null && input.longitude !== null) {
+    const cutoffDateKey = subtractDaysFromDateKey(dt.dateKey, 14);
+    const [priorUserRows, otherUsersTodayRows] = await Promise.all([
+      database
+        .select({
+          date: attendanceRecords.date,
+          checkInLat: attendanceRecords.checkInLat,
+          checkInLng: attendanceRecords.checkInLng,
+          checkOutLat: attendanceRecords.checkOutLat,
+          checkOutLng: attendanceRecords.checkOutLng,
+        })
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.userId, input.userId),
+            eq(attendanceRecords.recordedBy, 'SELF'),
+            gte(attendanceRecords.date, cutoffDateKey),
+            ne(attendanceRecords.date, dt.dateKey),
+          ),
         ),
-      ),
-    database
-      .select({
-        userId: attendanceRecords.userId,
-        checkInLat: attendanceRecords.checkInLat,
-        checkInLng: attendanceRecords.checkInLng,
-        checkOutLat: attendanceRecords.checkOutLat,
-        checkOutLng: attendanceRecords.checkOutLng,
-      })
-      .from(attendanceRecords)
-      .where(
-        and(
-          eq(attendanceRecords.date, dt.dateKey),
-          ne(attendanceRecords.userId, input.userId),
-          eq(attendanceRecords.recordedBy, 'SELF'),
+      database
+        .select({
+          userId: attendanceRecords.userId,
+          checkInLat: attendanceRecords.checkInLat,
+          checkInLng: attendanceRecords.checkInLng,
+          checkOutLat: attendanceRecords.checkOutLat,
+          checkOutLng: attendanceRecords.checkOutLng,
+        })
+        .from(attendanceRecords)
+        .where(
+          and(
+            eq(attendanceRecords.date, dt.dateKey),
+            ne(attendanceRecords.userId, input.userId),
+            eq(attendanceRecords.recordedBy, 'SELF'),
+          ),
         ),
-      ),
-  ]);
+    ]);
 
-  const priorUserPoints: Array<{ date: string; latitude: number; longitude: number }> = [];
-  for (const row of priorUserRows) {
-    if (row.checkInLat !== null && row.checkInLng !== null) {
-      priorUserPoints.push({ date: row.date, latitude: row.checkInLat, longitude: row.checkInLng });
+    const priorUserPoints: Array<{ date: string; latitude: number; longitude: number }> = [];
+    for (const row of priorUserRows) {
+      if (row.checkInLat !== null && row.checkInLng !== null) {
+        priorUserPoints.push({ date: row.date, latitude: row.checkInLat, longitude: row.checkInLng });
+      }
+      if (row.checkOutLat !== null && row.checkOutLng !== null) {
+        priorUserPoints.push({ date: row.date, latitude: row.checkOutLat, longitude: row.checkOutLng });
+      }
     }
-    if (row.checkOutLat !== null && row.checkOutLng !== null) {
-      priorUserPoints.push({ date: row.date, latitude: row.checkOutLat, longitude: row.checkOutLng });
+
+    const otherUsersTodayPoints: Array<{ userId: number; latitude: number; longitude: number }> = [];
+    for (const row of otherUsersTodayRows) {
+      if (row.checkInLat !== null && row.checkInLng !== null) {
+        otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkInLat, longitude: row.checkInLng });
+      }
+      if (row.checkOutLat !== null && row.checkOutLng !== null) {
+        otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkOutLat, longitude: row.checkOutLng });
+      }
     }
+
+    const previousSameDayPoint =
+      input.type === 'OUT' &&
+      preExistingRecord?.checkInLat !== null &&
+      preExistingRecord?.checkInLat !== undefined &&
+      preExistingRecord?.checkInLng !== null &&
+      preExistingRecord?.checkInLng !== undefined &&
+      preExistingRecord?.checkInAt
+        ? {
+            latitude: preExistingRecord.checkInLat,
+            longitude: preExistingRecord.checkInLng,
+            accuracy: preExistingRecord.checkInAccuracyM,
+            timestampMs: Date.parse(preExistingRecord.checkInAt),
+          }
+        : null;
+
+    spoofEval = evaluateGpsSpoof({
+      latitude: input.latitude,
+      longitude: input.longitude,
+      accuracy: input.accuracy,
+      schoolLat: settings.latitude,
+      schoolLng: settings.longitude,
+      capturedAtMs: effectiveMs,
+      telemetry: input.gpsTelemetry,
+      previousSameDayPoint,
+      priorUserPoints,
+      otherUsersTodayPoints,
+    });
   }
-
-  const otherUsersTodayPoints: Array<{ userId: number; latitude: number; longitude: number }> = [];
-  for (const row of otherUsersTodayRows) {
-    if (row.checkInLat !== null && row.checkInLng !== null) {
-      otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkInLat, longitude: row.checkInLng });
-    }
-    if (row.checkOutLat !== null && row.checkOutLng !== null) {
-      otherUsersTodayPoints.push({ userId: row.userId, latitude: row.checkOutLat, longitude: row.checkOutLng });
-    }
-  }
-
-  const previousSameDayPoint =
-    input.type === 'OUT' &&
-    preExistingRecord?.checkInLat !== null &&
-    preExistingRecord?.checkInLat !== undefined &&
-    preExistingRecord?.checkInLng !== null &&
-    preExistingRecord?.checkInLng !== undefined &&
-    preExistingRecord?.checkInAt
-      ? {
-          latitude: preExistingRecord.checkInLat,
-          longitude: preExistingRecord.checkInLng,
-          accuracy: preExistingRecord.checkInAccuracyM,
-          timestampMs: Date.parse(preExistingRecord.checkInAt),
-        }
-      : null;
-
-  const spoofEval = evaluateGpsSpoof({
-    latitude: input.latitude,
-    longitude: input.longitude,
-    accuracy: input.accuracy,
-    schoolLat: settings.latitude,
-    schoolLng: settings.longitude,
-    capturedAtMs: effectiveMs,
-    telemetry: input.gpsTelemetry,
-    previousSameDayPoint,
-    priorUserPoints,
-    otherUsersTodayPoints,
-  });
   const spoofSignalsJson =
     spoofEval.signals.length > 0 ? JSON.stringify(spoofEval.signals) : null;
 
@@ -642,7 +693,10 @@ export async function processAttendanceCheck(
       const record = database.transaction((tx) => {
         requireActiveAttendanceStudent(tx, input.userId);
         const latestSettings = tx.select().from(schoolSettings).where(eq(schoolSettings.id, 1)).get() ?? settings;
-        const checkInEval = evaluateCheckIn(now, latestSettings, readSchoolCalendar(tx).events);
+        const txActiveDuty = findActiveExternalDuty(tx, input.userId, dt.dateKey);
+        const checkInEval = evaluateCheckIn(now, latestSettings, readSchoolCalendar(tx).events, {
+          isExternalDuty: Boolean(txActiveDuty),
+        });
         if (!checkInEval.allowed) throw new ServiceError(checkInEval.reason ?? 'Absensi ditutup.', 400);
         const updatedChallenge = tx
           .update(livenessChallenges)
@@ -685,7 +739,9 @@ export async function processAttendanceCheck(
           }
           if (existingRecord.checkInAt) {
             throw new ServiceError(
-              'Anda sudah melakukan absen masuk hari ini.',
+              txActiveDuty
+                ? 'Anda sudah melakukan absen masuk Tugas Luar hari ini.'
+                : 'Anda sudah melakukan absen masuk hari ini.',
               409,
             );
           }
@@ -697,12 +753,14 @@ export async function processAttendanceCheck(
               checkInAt: nowIso,
               checkInLat: input.latitude,
               checkInLng: input.longitude,
-              checkInDistanceM: geoResult.distanceMeters,
+              checkInDistanceM: distanceMeters,
               checkInAccuracyM: input.accuracy ?? null,
               checkInFaceDistance: faceResult.minDistance,
               checkInPhotoPath: finalPhotoPath,
               checkInLivenessPassed: true,
               lateMinutes: checkInEval.lateMinutes,
+              externalDutyId: txActiveDuty?.id ?? existingRecord.externalDutyId ?? null,
+              notes: existingRecord.notes ?? txActiveDuty?.title ?? null,
               recordedBy: 'SELF',
               checkInSpoofScore: spoofEval.score,
               checkInSpoofSignalsJson: spoofSignalsJson,
@@ -728,12 +786,14 @@ export async function processAttendanceCheck(
             checkInAt: nowIso,
             checkInLat: input.latitude,
             checkInLng: input.longitude,
-            checkInDistanceM: geoResult.distanceMeters,
+            checkInDistanceM: distanceMeters,
             checkInAccuracyM: input.accuracy ?? null,
             checkInFaceDistance: faceResult.minDistance,
             checkInPhotoPath: finalPhotoPath,
             checkInLivenessPassed: true,
             lateMinutes: checkInEval.lateMinutes,
+            externalDutyId: txActiveDuty?.id ?? null,
+            notes: txActiveDuty?.title ?? null,
             recordedBy: 'SELF',
             checkInSpoofScore: spoofEval.score,
             checkInSpoofSignalsJson: spoofSignalsJson,
@@ -746,7 +806,7 @@ export async function processAttendanceCheck(
           .get();
       });
 
-      return submissionResult(record, geoResult.distanceMeters, faceResult.minDistance, faceResult.confidencePercent);
+      return submissionResult(record, distanceMeters, faceResult.minDistance, faceResult.confidencePercent);
     }
 
     // Check-Out
@@ -782,7 +842,10 @@ export async function processAttendanceCheck(
         )
         .get();
 
-      const evalOut = evaluateCheckOut(now, latestSettings, existingRecord, readSchoolCalendar(tx).events);
+      const txActiveDuty = findActiveExternalDuty(tx, input.userId, dt.dateKey);
+      const evalOut = evaluateCheckOut(now, latestSettings, existingRecord, readSchoolCalendar(tx).events, {
+        isExternalDuty: Boolean(txActiveDuty),
+      });
       if (!evalOut.allowed || !existingRecord) {
         throw new ServiceError(
           evalOut.reason || 'Absen pulang tidak dapat diproses.',
@@ -797,7 +860,7 @@ export async function processAttendanceCheck(
           checkOutAt: nowIso,
           checkOutLat: input.latitude,
           checkOutLng: input.longitude,
-          checkOutDistanceM: geoResult.distanceMeters,
+          checkOutDistanceM: distanceMeters,
           checkOutAccuracyM: input.accuracy ?? null,
           checkOutFaceDistance: faceResult.minDistance,
           checkOutPhotoPath: finalPhotoPath,
@@ -820,7 +883,7 @@ export async function processAttendanceCheck(
         .get();
     });
 
-    return submissionResult(record, geoResult.distanceMeters, faceResult.minDistance, faceResult.confidencePercent);
+    return submissionResult(record, distanceMeters, faceResult.minDistance, faceResult.confidencePercent);
   } catch (err) {
     if (persistedPhotoPath) {
       await deleteUploadFile(persistedPhotoPath);
@@ -987,6 +1050,7 @@ function computeRecapRowForStudent(
 
   let hadir = 0;
   let terlambat = 0;
+  let tugasLuar = 0;
   let sakit = 0;
   let izin = 0;
   let alpha = 0;
@@ -994,6 +1058,7 @@ function computeRecapRowForStudent(
   for (const r of userRecs) {
     if (r.status === 'HADIR') hadir += 1;
     else if (r.status === 'TERLAMBAT') terlambat += 1;
+    else if (r.status === 'TUGAS_LUAR') tugasLuar += 1;
     else if (r.status === 'SAKIT') sakit += 1;
     else if (r.status === 'IZIN') izin += 1;
     else if (r.status === 'ALPHA') alpha += 1;
@@ -1007,9 +1072,9 @@ function computeRecapRowForStudent(
 
   const totalSchoolDays = Math.max(
     schoolDates.length,
-    hadir + terlambat + sakit + izin + alpha,
+    hadir + terlambat + tugasLuar + sakit + izin + alpha,
   );
-  const presentCount = hadir + terlambat;
+  const presentCount = hadir + terlambat + tugasLuar;
   const attendanceRatePercent =
     totalSchoolDays > 0
       ? Math.round((presentCount / totalSchoolDays) * 100)
@@ -1023,6 +1088,7 @@ function computeRecapRowForStudent(
       : '-',
     hadir,
     terlambat,
+    tugasLuar,
     sakit,
     izin,
     alpha,
@@ -1224,6 +1290,7 @@ export async function getAttendanceRecapPage(
         studentCount: number;
         hadir: number;
         terlambat: number;
+        tugasLuar: number;
         sakit: number;
         izin: number;
         explicitAlpha: number;
@@ -1240,6 +1307,7 @@ export async function getAttendanceRecapPage(
         studentCount: cnt,
         hadir: 0,
         terlambat: 0,
+        tugasLuar: 0,
         sakit: 0,
         izin: 0,
         explicitAlpha: 0,
@@ -1253,6 +1321,7 @@ export async function getAttendanceRecapPage(
       const cnt = Number(row.count ?? 0);
       if (row.status === 'HADIR') bucket.hadir += cnt;
       else if (row.status === 'TERLAMBAT') bucket.terlambat += cnt;
+      else if (row.status === 'TUGAS_LUAR') bucket.tugasLuar += cnt;
       else if (row.status === 'SAKIT') bucket.sakit += cnt;
       else if (row.status === 'IZIN') bucket.izin += cnt;
       else if (row.status === 'ALPHA') bucket.explicitAlpha += cnt;
@@ -1281,11 +1350,12 @@ export async function getAttendanceRecapPage(
         expectedSlots,
         bucket.hadir +
           bucket.terlambat +
+          bucket.tugasLuar +
           bucket.sakit +
           bucket.izin +
           alpha,
       );
-      const presentCount = bucket.hadir + bucket.terlambat;
+      const presentCount = bucket.hadir + bucket.terlambat + bucket.tugasLuar;
       const attendanceRatePercent =
         totalStudentDays > 0
           ? Math.round((presentCount / totalStudentDays) * 100)
@@ -1298,6 +1368,7 @@ export async function getAttendanceRecapPage(
         studentCount: bucket.studentCount,
         hadir: bucket.hadir,
         terlambat: bucket.terlambat,
+        tugasLuar: bucket.tugasLuar,
         sakit: bucket.sakit,
         izin: bucket.izin,
         alpha,
@@ -1738,19 +1809,4 @@ export async function reviewSpoofAlert(
     },
     { behavior: 'immediate' },
   );
-}
-
-export class ServiceError extends Error {
-  status: number;
-  details?: Record<string, unknown>;
-
-  constructor(
-    message: string,
-    status = 400,
-    details?: Record<string, unknown>,
-  ) {
-    super(message);
-    this.status = status;
-    this.details = details;
-  }
 }

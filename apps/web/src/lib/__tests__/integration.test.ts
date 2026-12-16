@@ -38,6 +38,13 @@ import {
   generateAttendanceExcel,
 } from '@/lib/export';
 
+import {
+  createExternalDuty,
+  deleteExternalDuty,
+  findActiveExternalDuty,
+  listExternalDuties,
+  updateExternalDuty,
+} from '@/lib/external-duty-service';
 import { rolloverAcademicYear } from '@/lib/academic-service';
 import { getAttendanceSnapshot } from '@siabdi/db/calendar';
 
@@ -815,6 +822,238 @@ describe('end-to-end attendance & leave integration', () => {
       expect(confirmedRec.spoofReviewStatus).toBe('CONFIRMED_SPOOF');
       expect(confirmedRec.status).toBe('ALPHA');
       expect(confirmedRec.recordedBy).toBe('MANUAL');
+    });
+  });
+
+  describe('tugas luar (external duty) workflow', () => {
+    it('supports admin/guru creation with RBAC, 1x geofence-free check-in, no alpha when absent, and export', async () => {
+      const nowIso = new Date().toISOString();
+      const passHash = await hashPassword('secret123');
+
+      const [admin] = await testDb
+        .insert(users)
+        .values({
+          name: 'Admin Sekolah',
+          email: 'admin@test.sch.id',
+          identifier: 'A001',
+          passwordHash: passHash,
+          role: 'ADMIN',
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning();
+
+      const [otherClass] = await testDb
+        .insert(classes)
+        .values({ name: 'X.2', gradeLevel: 'X', academicYear: '2026/2027', createdAt: nowIso })
+        .returning();
+
+      const [student2] = await testDb
+        .insert(users)
+        .values({
+          name: 'Siswa Non Absen',
+          email: 'siswa_non@test.sch.id',
+          identifier: '2026997',
+          passwordHash: passHash,
+          role: 'SISWA',
+          classId,
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning();
+
+      const [otherStudent] = await testDb
+        .insert(users)
+        .values({
+          name: 'Siswa Kelas Sebelah',
+          email: 'siswa_lain@test.sch.id',
+          identifier: '2026996',
+          passwordHash: passHash,
+          role: 'SISWA',
+          classId: otherClass.id,
+          isActive: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+        .returning();
+
+      // Wali kelas cannot assign students outside their homeroom class
+      expect(() =>
+        createExternalDuty(testDb, {
+          actorId: teacherId,
+          actorRole: 'GURU',
+          title: 'Lomba Luar Kelas',
+          startDate: '2026-11-26',
+          endDate: '2026-11-27',
+          studentIds: [otherStudent.id],
+        }),
+      ).toThrow(/kelas binaan/i);
+
+      // Wali kelas assigns two students in their homeroom class across Thu-Sat (26-28 Nov 2026)
+      const duty = createExternalDuty(testDb, {
+        actorId: teacherId,
+        actorRole: 'GURU',
+        title: 'Olimpiade Sains Nasional',
+        location: 'Semarang',
+        description: 'Surat Tugas No. 12/ST/2026',
+        startDate: '2026-11-26',
+        endDate: '2026-11-28',
+        studentIds: [studentId, student2.id],
+        documentPath: 'external-duties/surat-osn.pdf',
+        documentName: 'surat-osn.pdf',
+      });
+
+      expect(findActiveExternalDuty(testDb, studentId, '2026-11-26')?.id).toBe(duty.id);
+      expect(findActiveExternalDuty(testDb, studentId, '2026-11-28')?.id).toBe(duty.id);
+
+      // Student 1 checks in once late (10:30 WIB) from outside geofence (and even without GPS)
+      const samples = [makeVector(6, 0), makeVector(6, 0.01), makeVector(6, 0.015)];
+      await enrollStudentFace(testDb, { userId: studentId, descriptors: samples });
+
+      const thuLate = new Date('2026-11-26T03:30:00Z'); // 10:30 WIB
+      const ch1 = await issueLivenessChallenge(testDb, studentId, thuLate);
+      expect(ch1.activeExternalDuty?.title).toBe('Olimpiade Sains Nasional');
+
+      const checkInRes = await processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: ch1.challengeId,
+        descriptor: makeVector(6, 0.004),
+        latitude: -6.9932, // Semarang (far outside Surakarta school geofence)
+        longitude: 110.4203,
+        accuracy: 20,
+        livenessPassed: true,
+        now: thuLate,
+      });
+
+      expect(checkInRes.record.status).toBe('TUGAS_LUAR');
+      expect(checkInRes.record.lateMinutes).toBe(0);
+      expect(checkInRes.record.spoofFlagged).toBe(false);
+      expect(checkInRes.record.externalDutyId).toBe(duty.id);
+
+      // Second check-in on same day is rejected (409)
+      const chDup = await issueLivenessChallenge(testDb, studentId, thuLate);
+      await expect(
+        processAttendanceCheck(testDb, {
+          userId: studentId,
+          type: 'IN',
+          challengeId: chDup.challengeId,
+          descriptor: makeVector(6, 0.004),
+          latitude: null,
+          longitude: null,
+          livenessPassed: true,
+          now: thuLate,
+        }),
+      ).rejects.toThrow(/sudah melakukan absen masuk/i);
+
+      // Check-out is rejected (1x only)
+      const chOut = await issueLivenessChallenge(testDb, studentId, new Date('2026-11-26T08:00:00Z'));
+      await expect(
+        processAttendanceCheck(testDb, {
+          userId: studentId,
+          type: 'OUT',
+          challengeId: chOut.challengeId,
+          descriptor: makeVector(6, 0.004),
+          latitude: -7.5546,
+          longitude: 110.8241,
+          livenessPassed: true,
+          now: new Date('2026-11-26T08:00:00Z'),
+        }),
+      ).rejects.toThrow(/1x/i);
+
+      // Saturday check-in without GPS (null lat/lng) is also allowed during Tugas Luar
+      const satTime = new Date('2026-11-28T05:00:00Z'); // Saturday 12:00 WIB
+      const chSat = await issueLivenessChallenge(testDb, studentId, satTime);
+      const satRes = await processAttendanceCheck(testDb, {
+        userId: studentId,
+        type: 'IN',
+        challengeId: chSat.challengeId,
+        descriptor: makeVector(6, 0.004),
+        latitude: null,
+        longitude: null,
+        livenessPassed: true,
+        now: satTime,
+      });
+      expect(satRes.record.status).toBe('TUGAS_LUAR');
+      expect(satRes.distanceMeters).toBeNull();
+
+      // Student 2 NEVER checks in on 26-27 Nov -> still 0 Alpha, counted as TUGAS_LUAR (100% present)
+      const recap = await getAttendanceRecap(testDb, {
+        startDate: '2026-11-26',
+        endDate: '2026-11-27',
+      });
+      const rowS2 = recap.recapRows.find((r) => r.identifier === '2026997');
+      expect(rowS2).toMatchObject({
+        tugasLuar: 2,
+        alpha: 0,
+        attendanceRatePercent: 100,
+      });
+
+      const classPage = await getAttendanceRecapPage(testDb, {
+        startDate: '2026-11-26',
+        endDate: '2026-11-27',
+        tab: 'classes',
+      });
+      expect(classPage.classSummaries[0]).toMatchObject({
+        tugasLuar: 4,
+        alpha: 0,
+        attendanceRatePercent: 100,
+      });
+
+      // CSV & Excel exports include Tugas Luar column
+      const csv = generateAttendanceCsv(recap.recapRows, recap.dailyExportRows);
+      expect(csv).toContain('Tugas Luar');
+      const xlsx = await generateAttendanceExcel(recap.recapRows, recap.dailyExportRows, {
+        schoolName: 'SMA Negeri 1 Surakarta',
+        startDate: '2026-11-26',
+        endDate: '2026-11-27',
+        classLabel: 'Semua Kelas',
+      });
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(xlsx as unknown as ArrayBuffer);
+      const sheet = wb.getWorksheet('Kelas X.1');
+      expect(sheet?.getRow(3).values).toContain('Tugas Luar');
+
+      // Student list endpoint shows history and uploaded document
+      const studentView = listExternalDuties(testDb, {
+        actorId: studentId,
+        actorRole: 'SISWA',
+      });
+      expect(studentView.duties).toHaveLength(1);
+      expect(studentView.duties[0].documentPath).toBe('external-duties/surat-osn.pdf');
+      expect(studentView.duties[0].myAttendance.some((a) => a.checkInTime !== null)).toBe(true);
+
+      // Admin updates duty to remove student2 -> student2 placeholder cleared, student1 real check-in preserved
+      const updated = updateExternalDuty(testDb, {
+        dutyId: duty.id,
+        actorId: admin.id,
+        actorRole: 'ADMIN',
+        title: 'OSN Tingkat Provinsi',
+        startDate: '2026-11-26',
+        endDate: '2026-11-28',
+        studentIds: [studentId],
+      });
+      expect(updated.duty.title).toBe('OSN Tingkat Provinsi');
+
+      const recapAfterUpdate = await getAttendanceRecap(testDb, {
+        startDate: '2026-11-26',
+        endDate: '2026-11-27',
+      });
+      expect(recapAfterUpdate.recapRows.find((r) => r.identifier === '2026997')?.alpha).toBe(2);
+      expect(recapAfterUpdate.recapRows.find((r) => r.identifier === '2026999')?.tugasLuar).toBe(2);
+
+      // Deleting duty removes remaining un-checked-in placeholder (27 Nov) while keeping 26 Nov biometric check-in
+      const deleted = deleteExternalDuty(testDb, {
+        dutyId: duty.id,
+        actorId: admin.id,
+        actorRole: 'ADMIN',
+      });
+      expect(deleted.obsoleteDocumentPath).toBe('external-duties/surat-osn.pdf');
+      const remainingRecords = testDb.select().from(attendanceRecords).all();
+      expect(remainingRecords.some((r) => r.userId === studentId && r.date === '2026-11-26' && r.checkInAt !== null)).toBe(true);
+      expect(remainingRecords.some((r) => r.userId === studentId && r.date === '2026-11-27')).toBe(false);
     });
   });
 });

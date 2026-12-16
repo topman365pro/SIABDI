@@ -114,7 +114,7 @@ export async function GET(request: Request) {
 const manualSchema = z.object({
   userId: z.number().int().positive(),
   date: z.string().refine(isDateKey, 'Tanggal tidak valid.'),
-  status: z.enum(['HADIR', 'TERLAMBAT', 'SAKIT', 'IZIN', 'ALPHA']),
+  status: z.enum(['HADIR', 'TERLAMBAT', 'TUGAS_LUAR', 'SAKIT', 'IZIN', 'ALPHA']),
   notes: z.string().max(500).optional(),
   lateMinutes: z.number().int().min(0).max(600).optional(),
 });

@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   BarChart3,
   BookOpen,
+  Briefcase,
   CalendarClock,
   Camera,
   ChevronRight,
@@ -39,18 +40,21 @@ const NAV_BY_ROLE: Record<UserRole, NavItem[]> = {
     { href: '/siswa', label: 'Beranda', icon: Home, group: 'Kehadiran Saya' },
     { href: '/siswa/absen', label: 'Absen Wajah', icon: Camera, group: 'Kehadiran Saya' },
     { href: '/siswa/riwayat', label: 'Riwayat', icon: CalendarClock, group: 'Kehadiran Saya' },
+    { href: '/siswa/tugas-luar', label: 'Tugas Luar', icon: Briefcase, group: 'Kehadiran Saya' },
     { href: '/siswa/izin', label: 'Sakit / Izin', icon: FileCheck2, group: 'Layanan' },
     { href: '/siswa/daftar-wajah', label: 'Daftar Wajah', icon: ScanFace, group: 'Layanan' },
     { href: '/siswa/kata-sandi', label: 'Ganti Sandi', icon: KeyRound, group: 'Layanan' },
   ],
   GURU: [
     { href: '/guru', label: 'Kelas Hari Ini', icon: LayoutDashboard, group: 'Ruang Wali Kelas' },
+    { href: '/guru/tugas-luar', label: 'Tugas Luar', icon: Briefcase, group: 'Ruang Wali Kelas' },
     { href: '/guru/izin', label: 'Persetujuan Izin', icon: FileCheck2, group: 'Ruang Wali Kelas' },
     { href: '/guru/rekap', label: 'Rekap & Ekspor', icon: BarChart3, group: 'Laporan' },
   ],
   ADMIN: [
     { href: '/admin', label: 'Ringkasan', icon: LayoutDashboard, group: 'Data Sekolah' },
     { href: '/admin/rekap', label: 'Rekap & Ekspor', icon: BarChart3, group: 'Data Sekolah' },
+    { href: '/admin/tugas-luar', label: 'Tugas Luar', icon: Briefcase, group: 'Data Sekolah' },
     { href: '/admin/izin', label: 'Pengajuan Izin', icon: FileCheck2, group: 'Data Sekolah' },
     { href: '/admin/pengguna', label: 'Pengguna & Wajah', icon: Users, group: 'Manajemen' },
     { href: '/admin/kelas', label: 'Daftar Kelas', icon: BookOpen, group: 'Manajemen' },
@@ -149,7 +153,7 @@ export function AppShell({
   }
 
   const sidebarContent = (
-    <div className="flex h-full flex-col justify-between bg-white px-4 py-5">
+    <div className="flex h-full flex-col justify-between overflow-y-auto bg-white px-4 py-5">
       <div className="space-y-5">
         <div className="px-1">
           <BrandLogo size="sm" />

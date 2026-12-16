@@ -24,6 +24,7 @@ export default function SiswaRiwayatPage() {
   const [summary, setSummary] = useState({
     hadir: 0,
     terlambat: 0,
+    tugasLuar: 0,
     sakit: 0,
     izin: 0,
     alpha: 0,
@@ -73,10 +74,11 @@ export default function SiswaRiwayatPage() {
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
           {[
             { label: 'Hadir', value: summary.hadir, color: 'text-[#1c5439]' },
             { label: 'Terlambat', value: summary.terlambat, color: 'text-[#7a4f13]' },
+            { label: 'Tugas Luar', value: summary.tugasLuar, color: 'text-[#4c2e85]' },
             { label: 'Sakit', value: summary.sakit, color: 'text-[#8b352c]' },
             { label: 'Izin', value: summary.izin, color: 'text-[#27556b]' },
             { label: 'Alpha', value: summary.alpha, color: 'text-[#7d2934]' },

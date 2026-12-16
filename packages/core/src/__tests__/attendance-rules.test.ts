@@ -127,3 +127,49 @@ describe('kalender sekolah', () => {
       .toEqual(['2026-11-27']);
   });
 });
+
+describe('tugas luar rules', () => {
+  it('allows check-in anytime without late penalty and blocks check-out', () => {
+    // Saturday 2026-11-28 at 15:30 WIB (08:30 UTC), normally closed & late
+    const saturdayAfternoon = new Date('2026-11-28T08:30:00Z');
+    const holiday = {
+      id: 9,
+      title: 'Libur',
+      startDate: '2026-11-28',
+      endDate: '2026-11-28',
+      category: 'LIBUR_SEKOLAH' as const,
+      isAttendanceClosed: true,
+      customCheckInStart: null,
+      customLateThreshold: null,
+      customCheckOutStart: null,
+      academicYearId: null,
+      notes: null,
+      sourceKey: 'daily:lock-hours:2026-11-28',
+      bypassTimeWindow: false,
+    };
+
+    const res = evaluateCheckIn(saturdayAfternoon, baseSettings, [holiday], {
+      isExternalDuty: true,
+    });
+    expect(res).toEqual({
+      allowed: true,
+      status: 'TUGAS_LUAR',
+      lateMinutes: 0,
+      dateKey: '2026-11-28',
+    });
+
+    const outBlocked = evaluateCheckOut(
+      saturdayAfternoon,
+      baseSettings,
+      {
+        status: 'TUGAS_LUAR',
+        checkInAt: '2026-11-28T08:30:00Z',
+        checkOutAt: null,
+      },
+      [],
+      { isExternalDuty: true },
+    );
+    expect(outBlocked.allowed).toBe(false);
+    expect(outBlocked.reason).toMatch(/1x/i);
+  });
+});

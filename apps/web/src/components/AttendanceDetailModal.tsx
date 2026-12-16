@@ -308,6 +308,7 @@ export function AttendanceDetailModal({
                 >
                   <option value="HADIR">Hadir</option>
                   <option value="TERLAMBAT">Terlambat</option>
+                  <option value="TUGAS_LUAR">Tugas Luar</option>
                   <option value="SAKIT">Sakit</option>
                   <option value="IZIN">Izin</option>
                   <option value="ALPHA">Alpha</option>

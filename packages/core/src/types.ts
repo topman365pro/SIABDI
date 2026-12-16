@@ -4,6 +4,7 @@ export type UserRole = (typeof USER_ROLES)[number];
 export const ATTENDANCE_STATUSES = [
   'HADIR',
   'TERLAMBAT',
+  'TUGAS_LUAR',
   'SAKIT',
   'IZIN',
   'ALPHA',
@@ -22,7 +23,12 @@ export type LeaveStatus = (typeof LEAVE_STATUSES)[number];
 export const TURN_DIRECTIONS = ['LEFT', 'RIGHT'] as const;
 export type TurnDirection = (typeof TURN_DIRECTIONS)[number];
 
-export const RECORDED_BY_SOURCES = ['SELF', 'LEAVE_APPROVAL', 'MANUAL'] as const;
+export const RECORDED_BY_SOURCES = [
+  'SELF',
+  'LEAVE_APPROVAL',
+  'EXTERNAL_DUTY',
+  'MANUAL',
+] as const;
 export type RecordedBySource = (typeof RECORDED_BY_SOURCES)[number];
 
 export const SPOOF_REVIEW_STATUSES = [
@@ -71,4 +77,15 @@ export interface AttendanceRecordLike {
   checkInAt: string | null;
   checkOutAt: string | null;
   status: AttendanceStatus;
+}
+
+export interface ActiveExternalDutyInfo {
+  id: number;
+  title: string;
+  location: string | null;
+  description: string | null;
+  startDate: string;
+  endDate: string;
+  documentPath: string | null;
+  documentName: string | null;
 }

@@ -171,6 +171,29 @@ export function initSchemaSql(sqlite: Database.Database): void {
         ON student_enrollments(user_id, academic_year_id);
       CREATE INDEX IF NOT EXISTS enrollments_year_class_idx
         ON student_enrollments(academic_year_id, class_id);
+      CREATE TABLE IF NOT EXISTS external_duties (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        location TEXT,
+        description TEXT,
+        start_date TEXT NOT NULL,
+        end_date TEXT NOT NULL,
+        document_path TEXT,
+        document_name TEXT,
+        created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS external_duties_date_idx ON external_duties(start_date, end_date);
+      CREATE INDEX IF NOT EXISTS external_duties_document_idx ON external_duties(document_path);
+      CREATE TABLE IF NOT EXISTS external_duty_students (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        duty_id INTEGER NOT NULL REFERENCES external_duties(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS external_duty_students_unique ON external_duty_students(duty_id, user_id);
+      CREATE INDEX IF NOT EXISTS external_duty_students_user_idx ON external_duty_students(user_id);
     `);
     ensureColumn(sqlite, 'school_settings', 'weekly_schedules_json', 'TEXT');
     if (ensureColumn(sqlite, 'school_settings', 'tracking_start_date', 'TEXT')) {
@@ -193,9 +216,11 @@ export function initSchemaSql(sqlite: Database.Database): void {
     ensureColumn(sqlite, 'attendance_records', 'spoof_reviewed_by_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
     ensureColumn(sqlite, 'attendance_records', 'spoof_reviewed_at', 'TEXT');
     ensureColumn(sqlite, 'attendance_records', 'spoof_review_note', 'TEXT');
+    ensureColumn(sqlite, 'attendance_records', 'external_duty_id', 'INTEGER REFERENCES external_duties(id) ON DELETE SET NULL');
     sqlite.exec(`
       CREATE INDEX IF NOT EXISTS attendance_year_date_idx ON attendance_records(academic_year_id, date);
       CREATE INDEX IF NOT EXISTS attendance_spoof_idx ON attendance_records(spoof_flagged, spoof_review_status, date);
+      CREATE INDEX IF NOT EXISTS attendance_external_duty_idx ON attendance_records(external_duty_id);
     `);
     ensureAcademicBaseline(sqlite);
   }).immediate();

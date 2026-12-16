@@ -1,10 +1,13 @@
 import fs from 'node:fs/promises';
-import { eq, or } from 'drizzle-orm';
+import path from 'node:path';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { db } from '@siabdi/db';
 import {
   attendanceRecords,
   classes,
+  externalDuties,
+  externalDutyStudents,
   faceProfiles,
   leaveRequests,
   users,
@@ -48,8 +51,65 @@ async function resolveOwnerUserId(relPath: string): Promise<number | null> {
   return null;
 }
 
+async function authorizeExternalDutyUpload(
+  relPath: string,
+  user: { id: number; role: string },
+): Promise<{ status: 200 | 403 | 404; documentName?: string | null }> {
+  const duty = await db
+    .select({
+      id: externalDuties.id,
+      createdById: externalDuties.createdById,
+      documentName: externalDuties.documentName,
+    })
+    .from(externalDuties)
+    .where(eq(externalDuties.documentPath, relPath))
+    .get();
+
+  if (!duty) return { status: 404 };
+  if (user.role === 'ADMIN') {
+    return { status: 200, documentName: duty.documentName };
+  }
+  if (user.role === 'SISWA') {
+    const assigned = await db
+      .select({ id: externalDutyStudents.id })
+      .from(externalDutyStudents)
+      .where(
+        and(
+          eq(externalDutyStudents.dutyId, duty.id),
+          eq(externalDutyStudents.userId, user.id),
+        ),
+      )
+      .get();
+    return assigned ? { status: 200, documentName: duty.documentName } : { status: 403 };
+  }
+  if (user.role === 'GURU') {
+    if (duty.createdById === user.id) {
+      return { status: 200, documentName: duty.documentName };
+    }
+    const teacherClasses = await db
+      .select({ id: classes.id })
+      .from(classes)
+      .where(eq(classes.homeroomTeacherId, user.id));
+    const classIds = teacherClasses.map((c) => c.id);
+    if (classIds.length === 0) return { status: 403 };
+    const matched = await db
+      .select({ id: externalDutyStudents.id })
+      .from(externalDutyStudents)
+      .innerJoin(users, eq(externalDutyStudents.userId, users.id))
+      .where(
+        and(
+          eq(externalDutyStudents.dutyId, duty.id),
+          inArray(users.classId, classIds),
+        ),
+      )
+      .get();
+    return matched ? { status: 200, documentName: duty.documentName } : { status: 403 };
+  }
+  return { status: 403 };
+}
+
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ path: string[] }> },
 ) {
   const auth = await requireAuth();
@@ -63,7 +123,20 @@ export async function GET(
     return NextResponse.json({ error: 'Jalur berkas tidak valid.' }, { status: 400 });
   }
 
-  if (auth.user.role !== 'ADMIN') {
+  let downloadFilename = path.basename(absPath);
+
+  if (relPath.startsWith('external-duties/')) {
+    const access = await authorizeExternalDutyUpload(relPath, auth.user);
+    if (access.status === 404) {
+      return NextResponse.json({ error: 'Berkas tidak ditemukan.' }, { status: 404 });
+    }
+    if (access.status === 403) {
+      return NextResponse.json({ error: 'Akses ditolak.' }, { status: 403 });
+    }
+    if (access.documentName) {
+      downloadFilename = access.documentName.replace(/["\r\n]/g, '_');
+    }
+  } else if (auth.user.role !== 'ADMIN') {
     const ownerId = await resolveOwnerUserId(relPath);
     if (!ownerId) {
       return NextResponse.json({ error: 'Berkas tidak ditemukan.' }, { status: 404 });
@@ -93,14 +166,20 @@ export async function GET(
     }
   }
 
+  const forceDownload = new URL(request.url).searchParams.get('download') === '1';
+
   try {
     const buffer = await fs.readFile(absPath);
+    const headers: Record<string, string> = {
+      'Content-Type': getMimeTypeFromExt(absPath),
+      'Cache-Control': 'private, max-age=3600',
+    };
+    if (forceDownload) {
+      headers['Content-Disposition'] = `attachment; filename="${downloadFilename}"`;
+    }
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
-      headers: {
-        'Content-Type': getMimeTypeFromExt(absPath),
-        'Cache-Control': 'private, max-age=3600',
-      },
+      headers,
     });
   } catch {
     return NextResponse.json({ error: 'Berkas tidak ditemukan.' }, { status: 404 });

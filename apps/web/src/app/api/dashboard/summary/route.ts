@@ -92,6 +92,7 @@ export async function GET(request: Request) {
         presentToday: 0,
         hadirToday: 0,
         terlambatToday: 0,
+        tugasLuarToday: 0,
         sakitToday: 0,
         izinToday: 0,
         belumAbsenToday: 0,
@@ -170,7 +171,7 @@ export async function GET(request: Request) {
         and(
           studentScopeWhere,
           inArray(attendanceRecords.date, trendDates),
-          inArray(attendanceRecords.status, ['HADIR', 'TERLAMBAT']),
+          inArray(attendanceRecords.status, ['HADIR', 'TERLAMBAT', 'TUGAS_LUAR']),
         ),
       )
       .groupBy(attendanceRecords.date),
@@ -193,7 +194,7 @@ export async function GET(request: Request) {
         and(
           studentScopeWhere,
           eq(attendanceRecords.date, selectedDate),
-          inArray(attendanceRecords.status, ['HADIR', 'TERLAMBAT']),
+          inArray(attendanceRecords.status, ['HADIR', 'TERLAMBAT', 'TUGAS_LUAR']),
         ),
       )
       .groupBy(rosterClassId),
@@ -270,6 +271,7 @@ export async function GET(request: Request) {
 
   let hadirToday = 0;
   let terlambatToday = 0;
+  let tugasLuarToday = 0;
   let sakitToday = 0;
   let izinToday = 0;
   let alphaToday = 0;
@@ -277,13 +279,14 @@ export async function GET(request: Request) {
     const c = Number(row.count ?? 0);
     if (row.status === 'HADIR') hadirToday = c;
     else if (row.status === 'TERLAMBAT') terlambatToday = c;
+    else if (row.status === 'TUGAS_LUAR') tugasLuarToday = c;
     else if (row.status === 'SAKIT') sakitToday = c;
     else if (row.status === 'IZIN') izinToday = c;
     else if (row.status === 'ALPHA') alphaToday = c;
   }
   const belumAbsenToday = selectedStatus.isOpen ? Math.max(
     0,
-    totalStudents - hadirToday - terlambatToday - sakitToday - izinToday - alphaToday,
+    totalStudents - hadirToday - terlambatToday - tugasLuarToday - sakitToday - izinToday - alphaToday,
   ) : 0;
 
   const presentByDate = new Map(
@@ -526,7 +529,7 @@ export async function GET(request: Request) {
       .map((student) => ({ ...student, className: student.classId ? classById.get(student.classId)?.name ?? '-' : '-' }))
     : [];
 
-  const presentToday = hadirToday + terlambatToday;
+  const presentToday = hadirToday + terlambatToday + tugasLuarToday;
   const attendanceRateToday =
     totalStudents > 0 ? Math.round((presentToday / totalStudents) * 100) : 0;
 
@@ -541,6 +544,7 @@ export async function GET(request: Request) {
       presentToday,
       hadirToday,
       terlambatToday,
+      tugasLuarToday,
       sakitToday,
       izinToday,
       belumAbsenToday,

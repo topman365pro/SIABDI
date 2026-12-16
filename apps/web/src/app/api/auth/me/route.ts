@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { db } from '@siabdi/db';
 import { classes, faceProfiles, users } from '@siabdi/db/schema';
 import { getOrCreateSchoolSettings } from '@/lib/attendance-service';
+import { findActiveExternalDuty } from '@/lib/external-duty-service';
 import { requireAuth, SESSION_COOKIE_NAME } from '@/lib/auth';
 
 import { getActiveAcademicYear, resolveTodaySchoolStatus } from '@siabdi/db/calendar';
@@ -59,8 +60,14 @@ export async function GET() {
   const settings = await getOrCreateSchoolSettings(db);
 
   const todayStatus = resolveTodaySchoolStatus(settings);
+  const activeExternalDuty =
+    user.role === 'SISWA'
+      ? findActiveExternalDuty(db, user.id, todayStatus.dateKey)
+      : null;
+
   return NextResponse.json({
     todayStatus,
+    activeExternalDuty,
     activeAcademicYear: getActiveAcademicYear(),
     user: {
       ...user,

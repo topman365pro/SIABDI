@@ -16,6 +16,12 @@ const STATUS_MAP: Record<
     text: 'text-[#7a4f13]',
     dot: 'bg-[#c28527]',
   },
+  TUGAS_LUAR: {
+    label: 'Tugas Luar',
+    bg: 'bg-[#ede9f8]',
+    text: 'text-[#4c2e85]',
+    dot: 'bg-[#7c52c7]',
+  },
   SAKIT: {
     label: 'Sakit',
     bg: 'bg-[#f9ebe8]',

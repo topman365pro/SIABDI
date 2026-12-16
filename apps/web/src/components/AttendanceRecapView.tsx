@@ -207,6 +207,7 @@ export function AttendanceRecapView({
     let students = 0;
     let hadir = 0;
     let terlambat = 0;
+    let tugasLuar = 0;
     let sakit = 0;
     let izin = 0;
     let alpha = 0;
@@ -215,6 +216,7 @@ export function AttendanceRecapView({
       students += c.studentCount;
       hadir += c.hadir;
       terlambat += c.terlambat;
+      tugasLuar += c.tugasLuar;
       sakit += c.sakit;
       izin += c.izin;
       alpha += c.alpha;
@@ -222,9 +224,9 @@ export function AttendanceRecapView({
     }
     const rate =
       totalStudentDays > 0
-        ? Math.round(((hadir + terlambat) / totalStudentDays) * 100)
+        ? Math.round(((hadir + terlambat + tugasLuar) / totalStudentDays) * 100)
         : 0;
-    return { students, hadir, terlambat, sakit, izin, alpha, rate };
+    return { students, hadir, terlambat, tugasLuar, sakit, izin, alpha, rate };
   }, [filteredClassSummaries]);
 
   function getExportUrl(format: 'csv' | 'xlsx', overrideClassId?: number | null) {
@@ -480,6 +482,7 @@ export function AttendanceRecapView({
                   <th className="px-4 py-3 text-center">Siswa</th>
                   <th className="px-4 py-3 text-center">Hadir</th>
                   <th className="px-4 py-3 text-center">Telat</th>
+                  <th className="px-4 py-3 text-center">Tugas Luar</th>
                   <th className="px-4 py-3 text-center">Sakit</th>
                   <th className="px-4 py-3 text-center">Izin</th>
                   <th className="px-4 py-3 text-center">Alpha</th>
@@ -490,7 +493,7 @@ export function AttendanceRecapView({
               <tbody className="divide-y divide-[#f0f3f1]">
                 {filteredClassSummaries.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="px-4 py-8 text-center text-[#586b60]">
+                    <td colSpan={10} className="px-4 py-8 text-center text-[#586b60]">
                       Tidak ada data kelas pada filter ini.
                     </td>
                   </tr>
@@ -511,6 +514,9 @@ export function AttendanceRecapView({
                       </td>
                       <td className="px-4 py-3 text-center font-bold text-[#7a4f13] tabular-nums">
                         {c.terlambat}
+                      </td>
+                      <td className="px-4 py-3 text-center font-bold text-[#4c2e85] tabular-nums">
+                        {c.tugasLuar}
                       </td>
                       <td className="px-4 py-3 text-center text-[#8b352c] tabular-nums">
                         {c.sakit}
@@ -571,6 +577,9 @@ export function AttendanceRecapView({
                     <td className="px-4 py-3 text-center text-[#7a4f13] tabular-nums">
                       {classTotals.terlambat.toLocaleString('id-ID')}
                     </td>
+                    <td className="px-4 py-3 text-center text-[#4c2e85] tabular-nums">
+                      {classTotals.tugasLuar.toLocaleString('id-ID')}
+                    </td>
                     <td className="px-4 py-3 text-center text-[#8b352c] tabular-nums">
                       {classTotals.sakit.toLocaleString('id-ID')}
                     </td>
@@ -600,6 +609,7 @@ export function AttendanceRecapView({
                 <th className="px-4 py-3">Kelas</th>
                 <th className="px-4 py-3 text-center">Hadir</th>
                 <th className="px-4 py-3 text-center">Telat</th>
+                <th className="px-4 py-3 text-center">Tugas Luar</th>
                 <th className="px-4 py-3 text-center">Sakit</th>
                 <th className="px-4 py-3 text-center">Izin</th>
                 <th className="px-4 py-3 text-center">Alpha</th>
@@ -609,7 +619,7 @@ export function AttendanceRecapView({
             <tbody className="divide-y divide-[#f0f3f1]">
               {recapRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="px-4 py-8 text-center text-[#586b60]">
+                  <td colSpan={10} className="px-4 py-8 text-center text-[#586b60]">
                     Tidak ada data siswa.
                   </td>
                 </tr>
@@ -624,7 +634,7 @@ export function AttendanceRecapView({
                     <React.Fragment key={r.identifier}>
                       {showGroupHeader && (
                         <tr className="bg-[#edf3ed]/75 border-y border-[#dce6dd]">
-                          <td colSpan={9} className="px-4 py-2">
+                          <td colSpan={10} className="px-4 py-2">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="font-display text-xs font-extrabold uppercase tracking-wider text-[#15372b]">
                                 {r.className === '-'
@@ -671,6 +681,9 @@ export function AttendanceRecapView({
                         </td>
                         <td className="px-4 py-3 text-center font-bold text-[#7a4f13] tabular-nums">
                           {r.terlambat}
+                        </td>
+                        <td className="px-4 py-3 text-center font-bold text-[#4c2e85] tabular-nums">
+                          {r.tugasLuar}
                         </td>
                         <td className="px-4 py-3 text-center text-[#8b352c] tabular-nums">
                           {r.sakit}

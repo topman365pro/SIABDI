@@ -155,7 +155,7 @@ export type SchoolDayStatus = ReturnType<typeof resolveDaySchedule>;
 
 export interface CheckInEvaluation {
   allowed: boolean;
-  status: 'HADIR' | 'TERLAMBAT';
+  status: 'HADIR' | 'TERLAMBAT' | 'TUGAS_LUAR';
   lateMinutes: number;
   dateKey: string;
   reason?: string;
@@ -172,8 +172,17 @@ export function evaluateCheckIn(
     | 'activeDays'
   > & ScheduleSettings,
   calendarEvents?: CalendarEvent[],
+  options?: { isExternalDuty?: boolean },
 ): CheckInEvaluation {
   const dt = getSchoolDateTime(now, settings.timezone);
+  if (options?.isExternalDuty) {
+    return {
+      allowed: true,
+      status: 'TUGAS_LUAR',
+      lateMinutes: 0,
+      dateKey: dt.dateKey,
+    };
+  }
   const schedule = resolveDaySchedule(dt.dateKey, settings, calendarEvents);
   const startMin = parseHHMMToMinutes(schedule.checkInStart);
   const lateMin = parseHHMMToMinutes(schedule.lateThreshold);
@@ -222,8 +231,17 @@ export function evaluateCheckOut(
   > & ScheduleSettings,
   existingRecord?: Pick<AttendanceRecordRow, 'checkInAt' | 'checkOutAt' | 'status'> | null,
   calendarEvents?: CalendarEvent[],
+  options?: { isExternalDuty?: boolean },
 ): CheckOutEvaluation {
   const dt = getSchoolDateTime(now, settings.timezone);
+
+  if (options?.isExternalDuty || existingRecord?.status === 'TUGAS_LUAR') {
+    return {
+      allowed: false,
+      dateKey: dt.dateKey,
+      reason: 'Siswa dengan status Tugas Luar cukup absen masuk 1x tanpa absen pulang.',
+    };
+  }
 
   const schedule = resolveDaySchedule(dt.dateKey, settings, calendarEvents);
   if (schedule.isManuallyLocked || (!schedule.isOpen && calendarEvents !== undefined)) {

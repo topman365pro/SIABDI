@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRight, Eye, ScanFace, Settings, ShieldAlert, Users } from 'lucide-react';
+import { ArrowUpRight, Briefcase, Eye, ScanFace, Settings, ShieldAlert, Users } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { SpoofRiskBadge, StatusBadge } from '@/components/StatusBadge';
 import { TrendChart, type TrendPoint } from '@/components/TrendChart';
@@ -18,7 +18,7 @@ import { SchoolDayBanner } from '@/components/SchoolDayBanner';
 import type { AcademicYear, AttendanceStatus, CalendarEvent } from '@siabdi/db/schema';
 import type { SchoolDayStatus } from '@siabdi/core/attendance-rules';
 
-const correctionStatuses: AttendanceStatus[] = ['HADIR', 'TERLAMBAT', 'SAKIT', 'IZIN', 'ALPHA'];
+const correctionStatuses: AttendanceStatus[] = ['HADIR', 'TERLAMBAT', 'TUGAS_LUAR', 'SAKIT', 'IZIN', 'ALPHA'];
 const unmarkedLimit = 25;
 
 interface AdminSummaryPayload {
@@ -35,6 +35,7 @@ interface AdminSummaryPayload {
     presentToday: number;
     hadirToday: number;
     terlambatToday: number;
+    tugasLuarToday: number;
     sakitToday: number;
     izinToday: number;
     belumAbsenToday: number;
@@ -187,13 +188,22 @@ export default function AdminDashboardPage() {
               Pemantauan kehadiran siswa {me.school.schoolName} secara real-time.
             </p>
           </div>
-          <Link
-            href="/admin/pengaturan"
-            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#dce4de] bg-white px-3.5 py-2 text-xs font-bold text-[#15372b] hover:bg-[#f0f5ed]"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            Atur Geofence & Jam
-          </Link>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/admin/tugas-luar"
+              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#d6cbed] bg-[#f7f4fc] px-3.5 py-2 text-xs font-bold text-[#4c2e85] hover:bg-[#efeaf9]"
+            >
+              <Briefcase className="h-3.5 w-3.5" />
+              Kelola Tugas Luar
+            </Link>
+            <Link
+              href="/admin/pengaturan"
+              className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#dce4de] bg-white px-3.5 py-2 text-xs font-bold text-[#15372b] hover:bg-[#f0f5ed]"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Atur Geofence &amp; Jam
+            </Link>
+          </div>
         </div>
 
         {summary && <div className="space-y-2">
@@ -255,7 +265,8 @@ export default function AdminDashboardPage() {
               </span>
             </div>
             <div className="mt-1 text-xs text-[#586b60]">
-              Terlambat: {summary?.kpis.terlambatToday ?? 0} siswa
+              Terlambat: {summary?.kpis.terlambatToday ?? 0} · Tugas Luar:{' '}
+              {summary?.kpis.tugasLuarToday ?? 0}
             </div>
           </div>
 

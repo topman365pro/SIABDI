@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, RotateCcw, Users } from 'lucide-react';
+import Link from 'next/link';
+import { Briefcase, Eye, RotateCcw, Users } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import {
   AttendanceDetailModal,
@@ -46,6 +47,7 @@ interface SummaryPayload {
     presentToday: number;
     hadirToday: number;
     terlambatToday: number;
+    tugasLuarToday: number;
     sakitToday: number;
     izinToday: number;
     belumAbsenToday: number;
@@ -110,20 +112,29 @@ export default function GuruDashboardPage() {
             </h1>
           </div>
 
-          {summary && summary.classes.length > 1 && (
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              className="rounded-[8px] border border-[#dfe7e1] bg-white px-3 py-2 text-sm font-semibold text-[#15372b]"
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/guru/tugas-luar"
+              className="inline-flex items-center gap-1.5 rounded-[8px] border border-[#d6cbed] bg-[#f7f4fc] px-3.5 py-2 text-xs font-bold text-[#4c2e85] hover:bg-[#efeaf9]"
             >
-              <option value="">Semua Kelas Binaan</option>
-              {summary.classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  Kelas {c.name}
-                </option>
-              ))}
-            </select>
-          )}
+              <Briefcase className="h-3.5 w-3.5" />
+              Kelola Tugas Luar
+            </Link>
+            {summary && summary.classes.length > 1 && (
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                className="rounded-[8px] border border-[#dfe7e1] bg-white px-3 py-2 text-sm font-semibold text-[#15372b]"
+              >
+                <option value="">Semua Kelas Binaan</option>
+                {summary.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Kelas {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
         {/* HABITOP-style KPI Grid */}
@@ -147,7 +158,8 @@ export default function GuruDashboardPage() {
               </span>
             </div>
             <div className="mt-1 text-xs text-[#586b60]">
-              Terlambat: {summary?.kpis.terlambatToday ?? 0} siswa
+              Terlambat: {summary?.kpis.terlambatToday ?? 0} · Tugas Luar:{' '}
+              {summary?.kpis.tugasLuarToday ?? 0}
             </div>
           </div>
 

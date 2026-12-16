@@ -6,10 +6,12 @@ import { studentShellRoutes } from './sw/routes';
 import type { AcademicYear, UserRole } from '@siabdi/db/schema';
 
 import type { SchoolDayStatus } from '@siabdi/core/attendance-rules';
+import type { ActiveExternalDutyInfo } from '@siabdi/core/types';
 
 export interface MePayload {
   activeAcademicYear: AcademicYear | null;
   todayStatus: SchoolDayStatus;
+  activeExternalDuty?: ActiveExternalDutyInfo | null;
   user: {
     id: number;
     name: string;

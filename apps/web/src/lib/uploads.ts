@@ -89,7 +89,7 @@ export class AttachmentValidationError extends Error {}
 
 export async function saveUploadedAttachment(
   file: File,
-  subdir: 'leaves' = 'leaves',
+  subdir: 'leaves' | 'external-duties' = 'leaves',
   maxBytes = 5_000_000,
 ): Promise<string> {
   const ext = ALLOWED_MIME_EXT[file.type];

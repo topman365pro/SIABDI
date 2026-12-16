@@ -5,14 +5,17 @@ import Link from 'next/link';
 import {
   AlertCircle,
   ArrowRight,
+  Briefcase,
   CalendarClock,
   Camera,
   FileCheck2,
+  FileText,
   MapPin,
   ScanFace,
 } from 'lucide-react';
 import { SchoolDayBanner } from '@/components/SchoolDayBanner';
 import type { SchoolDayStatus } from '@siabdi/core/attendance-rules';
+import type { ActiveExternalDutyInfo } from '@siabdi/core/types';
 import { AppShell } from '@/components/AppShell';
 import { LiveClock } from '@/components/LiveClock';
 import { StatusBadge } from '@/components/StatusBadge';
@@ -22,6 +25,7 @@ import { usePendingAttendance } from '@/lib/pending-attendance';
 interface MyAttendancePayload {
   today: string;
   todayStatus: SchoolDayStatus;
+  activeExternalDuty?: ActiveExternalDutyInfo | null;
   faceEnrolled: boolean;
   todayRecord: {
     status: string;
@@ -33,6 +37,7 @@ interface MyAttendancePayload {
   summary: {
     hadir: number;
     terlambat: number;
+    tugasLuar: number;
     sakit: number;
     izin: number;
     alpha: number;
@@ -87,11 +92,15 @@ export default function SiswaHomePage() {
   }
 
   const todayRec = att?.todayRecord;
-  const needsCheckIn = !todayRec;
+  const activeDuty = att?.activeExternalDuty ?? me.activeExternalDuty ?? null;
+  const isExternalDuty = Boolean(activeDuty);
+  const needsCheckIn = !todayRec || (isExternalDuty && !todayRec.checkInTime);
   const todayStatus = att?.todayStatus ?? me.todayStatus;
-  const attendanceClosed = !todayStatus.isOpen || todayStatus.isManuallyLocked;
-  const needsCheckOut = Boolean(todayRec?.checkInTime && !todayRec?.checkOutTime);
-  const doneToday = Boolean(todayRec?.checkInTime && todayRec?.checkOutTime);
+  const attendanceClosed = !isExternalDuty && (!todayStatus.isOpen || todayStatus.isManuallyLocked);
+  const needsCheckOut = !isExternalDuty && Boolean(todayRec?.checkInTime && !todayRec?.checkOutTime);
+  const doneToday = isExternalDuty
+    ? Boolean(todayRec?.checkInTime)
+    : Boolean(todayRec?.checkInTime && todayRec?.checkOutTime);
 
   return (
     <AppShell
@@ -166,18 +175,30 @@ export default function SiswaHomePage() {
 
               <div className="mt-4">
                 <h2 className="font-display text-2xl font-extrabold tracking-[-0.03em]">
-                  {attendanceClosed ? 'Absensi hari ini ditutup' : needsCheckIn
-                    ? 'Belum Absen Masuk'
-                    : doneToday
-                      ? 'Absensi Hari Ini Lengkap'
-                      : todayRec?.status === 'SAKIT' || todayRec?.status === 'IZIN'
-                        ? `Tercatat ${todayRec.status}`
-                        : 'Sudah Absen Masuk'}
+                  {attendanceClosed
+                    ? 'Absensi hari ini ditutup'
+                    : isExternalDuty
+                      ? doneToday
+                        ? 'Absen Masuk Tugas Luar Selesai'
+                        : `Tugas Luar · ${activeDuty?.title}`
+                      : needsCheckIn
+                        ? 'Belum Absen Masuk'
+                        : doneToday
+                          ? 'Absensi Hari Ini Lengkap'
+                          : todayRec?.status === 'SAKIT' || todayRec?.status === 'IZIN'
+                            ? `Tercatat ${todayRec.status}`
+                            : 'Sudah Absen Masuk'}
                 </h2>
                 <p className="mt-1 text-sm text-white/80">
-                  {attendanceClosed ? todayStatus.title : todayRec?.checkInTime
-                    ? `Masuk pukul ${todayRec.checkInTime}${todayRec.lateMinutes > 0 ? ` (terlambat ${todayRec.lateMinutes} menit)` : ''} · Jarak ${todayRec.checkInDistanceM ?? '-'} m`
-                    : 'Pastikan Anda berada dalam radius sekolah untuk absensi wajah.'}
+                  {attendanceClosed
+                    ? todayStatus.title
+                    : isExternalDuty
+                      ? todayRec?.checkInTime
+                        ? `Absen masuk tercatat pukul ${todayRec.checkInTime} · Tidak perlu absen pulang.`
+                        : 'Bebas geofence & keterlambatan. Cukup absen masuk 1x (tidak tercatat alpha bila berhalangan).'
+                      : todayRec?.checkInTime
+                        ? `Masuk pukul ${todayRec.checkInTime}${todayRec.lateMinutes > 0 ? ` (terlambat ${todayRec.lateMinutes} menit)` : ''} · Jarak ${todayRec.checkInDistanceM ?? '-'} m`
+                        : 'Pastikan Anda berada dalam radius sekolah untuk absensi wajah.'}
                 </p>
                 {todayRec?.checkOutTime && (
                   <p className="mt-0.5 text-sm text-[#d5f386]">
@@ -194,7 +215,7 @@ export default function SiswaHomePage() {
                   style={{
                     width: doneToday
                       ? '100%'
-                      : todayRec
+                      : todayRec || isExternalDuty
                         ? '55%'
                         : '10%',
                   }}
@@ -208,7 +229,11 @@ export default function SiswaHomePage() {
                     className="inline-flex items-center gap-2 rounded-[7px] bg-[#d5f386] px-4 py-2.5 text-sm font-bold text-[#15372b] hover:bg-[#e6ef9d]"
                   >
                     <Camera className="h-4 w-4" />
-                    {needsCheckOut ? 'Absen Pulang Sekarang' : 'Absen Masuk Sekarang'}
+                    {needsCheckOut
+                      ? 'Absen Pulang Sekarang'
+                      : isExternalDuty
+                        ? 'Absen Masuk Tugas Luar (1x)'
+                        : 'Absen Masuk Sekarang'}
                     <ArrowRight className="h-4 w-4" />
                   </a>
                 )}
@@ -221,13 +246,36 @@ export default function SiswaHomePage() {
                     Daftarkan Wajah
                   </Link>
                 )}
-                <Link
-                  href="/siswa/izin"
-                  className="inline-flex items-center gap-2 rounded-[7px] border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20"
-                >
-                  <FileCheck2 className="h-4 w-4" />
-                  Ajukan Sakit / Izin
-                </Link>
+                {isExternalDuty ? (
+                  <>
+                    <Link
+                      href="/siswa/tugas-luar"
+                      className="inline-flex items-center gap-2 rounded-[7px] border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20"
+                    >
+                      <Briefcase className="h-4 w-4" />
+                      Panel Tugas Luar
+                    </Link>
+                    {activeDuty?.documentPath && (
+                      <a
+                        href={`/api/uploads/${activeDuty.documentPath}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-2 rounded-[7px] border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20"
+                      >
+                        <FileText className="h-4 w-4" />
+                        Surat Tugas
+                      </a>
+                    )}
+                  </>
+                ) : (
+                  <Link
+                    href="/siswa/izin"
+                    className="inline-flex items-center gap-2 rounded-[7px] border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/20"
+                  >
+                    <FileCheck2 className="h-4 w-4" />
+                    Ajukan Sakit / Izin
+                  </Link>
+                )}
               </div>
             </div>
           </div>
@@ -240,7 +288,7 @@ export default function SiswaHomePage() {
                 </span>
                 <MapPin className="h-4 w-4 text-[#245b43]" />
               </div>
-              <div className="mt-3 grid grid-cols-4 gap-2 text-center">
+              <div className="mt-3 grid grid-cols-5 gap-2 text-center">
                 <div className="rounded-[8px] bg-[#edf5ea] p-2">
                   <div className="font-display text-lg font-extrabold text-[#1c5439] tabular-nums">
                     {att?.summary.hadir ?? 0}
@@ -252,6 +300,12 @@ export default function SiswaHomePage() {
                     {att?.summary.terlambat ?? 0}
                   </div>
                   <div className="text-[11px] font-semibold text-[#7a4f13]">Telat</div>
+                </div>
+                <div className="rounded-[8px] bg-[#ede9f8] p-2">
+                  <div className="font-display text-lg font-extrabold text-[#4c2e85] tabular-nums">
+                    {att?.summary.tugasLuar ?? 0}
+                  </div>
+                  <div className="text-[11px] font-semibold text-[#4c2e85]">Tugas</div>
                 </div>
                 <div className="rounded-[8px] bg-[#e7f0f4] p-2">
                   <div className="font-display text-lg font-extrabold text-[#27556b] tabular-nums">

@@ -9,6 +9,7 @@ import {
   resolveDaySchedule,
 } from '@siabdi/core/attendance-rules';
 import { getOrCreateSchoolSettings } from '@/lib/attendance-service';
+import { findActiveExternalDuty } from '@/lib/external-duty-service';
 import { requireAuth } from '@/lib/auth';
 
 import { getActiveAcademicYear, readSchoolCalendar, resolveTodaySchoolStatus } from '@siabdi/db/calendar';
@@ -77,6 +78,7 @@ export async function GET(request: Request) {
 
   let hadir = 0;
   let terlambat = 0;
+  let tugasLuar = 0;
   let sakit = 0;
   let izin = 0;
   let alpha = 0;
@@ -84,6 +86,7 @@ export async function GET(request: Request) {
   for (const r of records) {
     if (r.status === 'HADIR') hadir += 1;
     else if (r.status === 'TERLAMBAT') terlambat += 1;
+    else if (r.status === 'TUGAS_LUAR') tugasLuar += 1;
     else if (r.status === 'SAKIT') sakit += 1;
     else if (r.status === 'IZIN') izin += 1;
     else if (r.status === 'ALPHA' && resolveDaySchedule(r.date, settings, events).kind !== 'HOLIDAY') alpha += 1;
@@ -95,10 +98,12 @@ export async function GET(request: Request) {
 
   const formatTime = (iso: string | null) =>
     iso ? getSchoolDateTime(new Date(iso), settings.timezone).timeHHMM : null;
+  const activeExternalDuty = findActiveExternalDuty(db, auth.user.id, todayInfo.dateKey);
 
   return NextResponse.json({
     today: todayInfo.dateKey,
     todayStatus,
+    activeExternalDuty,
     activeAcademicYear: getActiveAcademicYear(),
     month: monthParam,
     faceEnrolled: Boolean(faceProfile),
@@ -112,6 +117,7 @@ export async function GET(request: Request) {
     summary: {
       hadir,
       terlambat,
+      tugasLuar,
       sakit,
       izin,
       alpha,

@@ -198,6 +198,9 @@ export const attendanceRecords = sqliteTable(
       .notNull()
       .default(false),
     leaveRequestId: integer('leave_request_id'),
+    externalDutyId: integer('external_duty_id').references(() => externalDuties.id, {
+      onDelete: 'set null',
+    }),
     notes: text('notes'),
     recordedBy: text('recorded_by')
       .$type<RecordedBySource>()
@@ -234,6 +237,7 @@ export const attendanceRecords = sqliteTable(
     index('attendance_year_date_idx').on(table.academicYearId, table.date),
     index('attendance_check_in_photo_idx').on(table.checkInPhotoPath),
     index('attendance_check_out_photo_idx').on(table.checkOutPhotoPath),
+    index('attendance_external_duty_idx').on(table.externalDutyId),
     index('attendance_spoof_idx').on(table.spoofFlagged, table.spoofReviewStatus, table.date),
   ],
 );
@@ -270,6 +274,53 @@ export const leaveRequests = sqliteTable(
   ],
 );
 
+export const externalDuties = sqliteTable(
+  'external_duties',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    title: text('title').notNull(),
+    location: text('location'),
+    description: text('description'),
+    startDate: text('start_date').notNull(),
+    endDate: text('end_date').notNull(),
+    documentPath: text('document_path'),
+    documentName: text('document_name'),
+    createdById: integer('created_by_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: text('created_at')
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+    updatedAt: text('updated_at')
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [
+    index('external_duties_date_idx').on(table.startDate, table.endDate),
+    index('external_duties_document_idx').on(table.documentPath),
+  ],
+);
+
+export const externalDutyStudents = sqliteTable(
+  'external_duty_students',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    dutyId: integer('duty_id')
+      .notNull()
+      .references(() => externalDuties.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: text('created_at')
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [
+    uniqueIndex('external_duty_students_unique').on(table.dutyId, table.userId),
+    index('external_duty_students_user_idx').on(table.userId),
+  ],
+);
+
 export type SchoolSettings = typeof schoolSettings.$inferSelect;
 export type ClassRow = typeof classes.$inferSelect;
 export type UserRow = typeof users.$inferSelect;
@@ -277,6 +328,8 @@ export type FaceProfileRow = typeof faceProfiles.$inferSelect;
 export type LivenessChallengeRow = typeof livenessChallenges.$inferSelect;
 export type AttendanceRecordRow = typeof attendanceRecords.$inferSelect;
 export type LeaveRequestRow = typeof leaveRequests.$inferSelect;
+export type ExternalDutyRow = typeof externalDuties.$inferSelect;
+export type ExternalDutyStudentRow = typeof externalDutyStudents.$inferSelect;
 
 export const academicYears = sqliteTable('academic_years', {
   id: integer('id').primaryKey({ autoIncrement: true }),
